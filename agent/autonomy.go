@@ -259,6 +259,7 @@ func (a *Agent) Heartbeat(ctx context.Context) (string, error) {
 	}
 	msg, _, log := parseHeartbeat(out.reply)
 	a.Store.Set("heartbeat:at", fmt.Sprint(now.Unix()))
+	a.Store.Set("heartbeat:done", fmt.Sprint(time.Now().Unix())) // see loopsSeen
 	a.Store.Set("heartbeat:log", log)
 	h := now.In(a.Cfg.Loc).Hour()
 	if msg == "" || inQuiet(h, a.Cfg.QuietFrom, a.Cfg.QuietTo) { // quiet hours are a hard rule, not a suggestion

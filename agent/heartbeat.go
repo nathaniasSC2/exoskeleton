@@ -55,8 +55,16 @@ func (a *Agent) heartbeatWake(p *config.Person, last, now time.Time) string {
 			return q
 		}
 	}
-	if r := loopDue(a.Store.Get("loops:"+p.ID), last, now, loc); r != "" {
+	if r := loopDue(a.Store.Get("loops:"+p.ID), loopsSeen(a.Store, last), now, loc); r != "" {
 		return r
+	}
+	if a.HeartbeatWorkLog != nil {
+		if lines := a.HeartbeatWorkLog(last, now); len(lines) > 0 {
+			if len(lines) == 1 {
+				return "new work logged outside you (1 entry)"
+			}
+			return fmt.Sprintf("new work logged outside you (%d entries)", len(lines))
+		}
 	}
 	if a.HeartbeatWake != nil {
 		if r := a.HeartbeatWake(last, now); r != "" {
@@ -75,6 +83,17 @@ var (
 	loopTodayRe = regexp.MustCompile(`(?i)\b(today|tonight|this (?:morning|afternoon|evening))\b`)
 	monthIdx    = map[string]time.Month{"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12}
 )
+
+// loopsSeen is how far the last run that ran has seen the open loops: to just
+// after it finished (heartbeat:done), not its start. The heartbeat stamps its
+// own loop lines with the time it texted ("told him 4:02 PM"); counted from
+// the 4:00 start, that read as a loop due at 4:02 and woke the next tick.
+func loopsSeen(st *store.Store, last time.Time) time.Time {
+	if done, _ := strconv.ParseInt(st.Get("heartbeat:done"), 10, 64); done > last.Unix() {
+		return time.Unix(done, 0).Add(time.Minute)
+	}
+	return last
+}
 
 // loopDue finds an open loop that comes due between the last heartbeat that
 // ran (last) and the next tick: a line that names today and a time from just
@@ -235,6 +254,11 @@ func (a *Agent) heartbeatDigest(p *config.Person, since, now time.Time, why stri
 	}
 	secs["running"] = running
 
+	if a.HeartbeatWorkLog != nil {
+		secs["work"] = &section{title: "Work logged since then outside you (oldest first; it may settle open loops or change saved facts):",
+			lines: a.HeartbeatWorkLog(since, now), min: 800}
+	}
+
 	// Hourly runs must not repeat themselves: show everything already said unprompted today.
 	y, mo, d := now.In(loc).Date()
 	midnight := time.Date(y, mo, d, 0, 0, 0, 0, loc).Unix()
@@ -280,8 +304,8 @@ func (a *Agent) heartbeatDigest(p *config.Person, since, now time.Time, why stri
 		secs["log"] = &section{title: "Your notes from the last heartbeat:", lines: []string{oneLine(log, 1200)}}
 	}
 
-	order := []string{"head", "conv", "jobs", "failed", "running", "said", "mine", "kinds", "lists", "house", "log"}
-	trim := []string{"said", "jobs", "running", "failed", "log", "conv", "mine", "house"} // cut first to last
+	order := []string{"head", "conv", "jobs", "work", "failed", "running", "said", "mine", "kinds", "lists", "house", "log"}
+	trim := []string{"said", "jobs", "running", "failed", "work", "log", "conv", "mine", "house"} // cut first to last
 	return fitSections(secs, order, trim, BudgetDigest, "\n\n")
 }
 

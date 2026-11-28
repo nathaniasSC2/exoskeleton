@@ -66,11 +66,43 @@ func TestHeartbeatWake(t *testing.T) {
 		t.Errorf("loop due: %q", got)
 	}
 
+	// The last run's own stamps ("told him 6:31pm") aren't due: it ran 6:30-6:32.
+	a.Store.Set("loops:"+p.ID, "Queue stuck, told him Nov 27 6:31pm")
+	if got := a.heartbeatWake(p, at(18, 30), at(20, 30)); got == "" {
+		t.Error("without heartbeat:done the stamp still counts from the run's start")
+	}
+	a.Store.Set("heartbeat:done", fmt.Sprint(at(18, 32).Unix()))
+	if got := a.heartbeatWake(p, at(18, 30), at(20, 30)); got != "" {
+		t.Errorf("the last run's own stamp woke it: %q", got)
+	}
+	a.Store.Set("loops:"+p.ID, "Queue stuck, told him Nov 27 6:31pm; check it again at 7:30pm")
+	if got := a.heartbeatWake(p, at(18, 30), at(20, 30)); !strings.Contains(got, "7:30 PM") {
+		t.Errorf("a follow-up time after the run: %q", got)
+	}
+
 	// The deployment's own reason.
 	a.Store.Set("loops:"+p.ID, "")
 	a.HeartbeatWake = func(last, now time.Time) string { return "ACME +7%" }
 	if got := a.heartbeatWake(p, at(19, 0), at(20, 0)); got != "ACME +7%" {
 		t.Errorf("hook: %q", got)
+	}
+
+	// Work logged outside it wakes it and goes in its input; none, neither.
+	a.HeartbeatWake = nil
+	work := []string{"(Claude Code) Fixed the upload queue; all 19 pending uploads pass"}
+	a.HeartbeatWorkLog = func(since, now time.Time) []string { return work }
+	if got := a.heartbeatWake(p, at(19, 0), at(20, 0)); got != "new work logged outside you (1 entry)" {
+		t.Errorf("work log: %q", got)
+	}
+	if d := a.heartbeatDigest(p, at(19, 0), at(20, 0), "x"); !strings.Contains(d, "Work logged since then outside you") || !strings.Contains(d, "Fixed the upload queue") {
+		t.Errorf("work log not in the digest:\n%s", d)
+	}
+	work = nil
+	if got := a.heartbeatWake(p, at(19, 0), at(20, 0)); got != "" {
+		t.Errorf("an empty work log woke it: %q", got)
+	}
+	if d := a.heartbeatDigest(p, at(19, 0), at(20, 0), "x"); strings.Contains(d, "Work logged") {
+		t.Errorf("empty work log section:\n%s", d)
 	}
 }
 
