@@ -18,6 +18,10 @@ import (
 //	temp check [-n]            revert or ask about what has expired
 //	temp undo ID               run a change's undo now
 //	temp done ID [-note N]     mark a change put back by hand
+//	notices [list]             alert keys seen in the last 7 days (package notice)
+//	notices queued             what waits for the morning
+//	notices check              schedule.json against the routing rule (exit 1 on problems)
+//	notices replay [-days N] [-schedule F] [-v]  what the routing would have sent over the last N days' runs
 //
 // It reports whether name was one of these.
 func (ap *App) Command(ctx context.Context, name string, args []string, w io.Writer) (bool, error) {
@@ -37,6 +41,8 @@ func (ap *App) Command(ctx context.Context, name string, args []string, w io.Wri
 		return true, nil
 	case "temp":
 		return true, ap.tempCmd(ctx, args, w)
+	case "notices":
+		return true, ap.noticesCmd(args, w)
 	}
 	return false, nil
 }

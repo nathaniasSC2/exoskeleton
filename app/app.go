@@ -29,6 +29,7 @@ import (
 	"github.com/nathaniasSC2/exoskeleton/engine"
 	"github.com/nathaniasSC2/exoskeleton/jobs"
 	"github.com/nathaniasSC2/exoskeleton/mcp"
+	"github.com/nathaniasSC2/exoskeleton/notice"
 	"github.com/nathaniasSC2/exoskeleton/sched"
 	"github.com/nathaniasSC2/exoskeleton/store"
 	"github.com/nathaniasSC2/exoskeleton/tools"
@@ -42,8 +43,11 @@ type App struct {
 	Reg   *tools.Registry
 	Jobs  *jobs.Runner
 	Sched *sched.Scheduler // started by Run
-	Web   *web.Server      // routes, pages and nav can be added before Run
-	MCP   *http.ServeMux   // the MCP listener's routes (/mcp/ is taken)
+	// Notices routes what scheduled work says by class (now, fyi, morning)
+	// and keeps one problem to one message; Run sets its targets.
+	Notices *notice.Ledger
+	Web     *web.Server    // routes, pages and nav can be added before Run
+	MCP     *http.ServeMux // the MCP listener's routes (/mcp/ is taken)
 
 	// Retention is what nightly maintenance keeps (DefaultRetention unless
 	// changed before Run); PruneKV and KeepNewest add a deployment's own.
@@ -111,6 +115,14 @@ func New(cfg *config.Config) (*App, error) {
 			"temp-changes": ap.tempChanges,
 		}}
 	a.Sched = ap.Sched
+	ap.Notices = &notice.Ledger{DB: st.DB, Loc: cfg.Loc, QuietFrom: cfg.QuietFrom, QuietTo: cfg.QuietTo,
+		Targets: map[string]string{}, Send: a.DeliverTargetFiles}
+	if err := ap.Notices.Init(); err != nil {
+		return nil, fmt.Errorf("notices: %w", err)
+	}
+	ap.Sched.Route = func(e sched.Entry, text string, files []string, ok bool) int {
+		return ap.Notices.Route(e.Source(), text, files, ok)
+	}
 	ap.Web = &web.Server{Agent: a, Store: st, Sched: ap.Sched, Senders: a.Senders}
 	ap.MCP.Handle("/mcp/", &mcp.Server{Name: cfg.Slug(), Token: cfg.MCPToken, Registry: reg, Lookup: a.Lookup})
 	return ap, nil
@@ -199,35 +211,13 @@ func (ap *App) Run(ctx context.Context) error {
 
 	ap.Listen("mcp", cfg.MCPAddr, ap.MCP)
 
-	admin := "" // maintenance problems go to the first admin on Discord
-	home := ""  // temp changes that need a decision go where the first admin is texted
-	for _, p := range cfg.People {
-		if p.Admin && p.Discord != "" && admin == "" {
-			admin = "discord:" + p.ID
-		}
-		if p.Admin && home == "" {
-			if p.HomeChat != "" {
-				home = p.HomeChat + ":" + p.ID
-			} else if p.Discord != "" {
-				home = "discord:" + p.ID
-			}
-		}
-	}
+	ap.setTargets()
+	go ap.Notices.Run(ctx)
 	sc := ap.Sched
-	heartbeat := cfg.Heartbeat
-	if heartbeat == "" {
-		heartbeat = "0 0 31 2 *" // never fires; the entry still shows on the dashboard for Run now
-	}
-	entries := []sched.Entry{
-		{Name: "maintenance", Cron: "40 3 * * *", Cmd: "maintenance", Deliver: admin},
-		{Name: "heartbeat", Cron: heartbeat, Cmd: "heartbeat"},
-		{Name: "temp-changes", Cron: "5 * * * *", Cmd: "temp-changes", Deliver: home},
-	}
 	for _, b := range ap.builtins {
 		sc.Builtin[b.entry.Name] = b.run
-		entries = append(entries, b.entry)
 	}
-	if err := sc.Start(entries); err != nil {
+	if err := sc.Start(ap.builtinEntries()); err != nil {
 		return err
 	}
 	defer sc.Stop()
@@ -246,6 +236,49 @@ func (ap *App) Run(ctx context.Context) error {
 		s.Shutdown(sctx)
 	}
 	return nil
+}
+
+// setTargets says who hears what (vault server/alert-routing): "now" goes
+// where the first admin is texted (his home chat), "fyi" and the morning
+// digest to his Discord DM.
+func (ap *App) setTargets() {
+	admin, home := "", ""
+	for _, p := range ap.Cfg.People {
+		if p.Admin && p.Discord != "" && admin == "" {
+			admin = "discord:" + p.ID
+		}
+		if p.Admin && home == "" {
+			if p.HomeChat != "" {
+				home = p.HomeChat + ":" + p.ID
+			} else if p.Discord != "" {
+				home = "discord:" + p.ID
+			}
+		}
+	}
+	if home == "" {
+		home = admin
+	}
+	ap.Notices.Targets["now"] = home
+	ap.Notices.Targets["fyi"] = admin
+	ap.Notices.Targets["morning"] = admin
+}
+
+// builtinEntries is the harness's own schedule plus the deployment's
+// built-ins (schedule.json comes on top, read by the scheduler).
+func (ap *App) builtinEntries() []sched.Entry {
+	heartbeat := ap.Cfg.Heartbeat
+	if heartbeat == "" {
+		heartbeat = "0 0 31 2 *" // never fires; the entry still shows on the dashboard for Run now
+	}
+	entries := []sched.Entry{
+		{Name: "maintenance", Cron: "40 3 * * *", Cmd: "maintenance", Class: "fyi"},
+		{Name: "heartbeat", Cron: heartbeat, Cmd: "heartbeat"},
+		{Name: "temp-changes", Cron: "5 * * * *", Cmd: "temp-changes", Class: "now"},
+	}
+	for _, b := range ap.builtins {
+		entries = append(entries, b.entry)
+	}
+	return entries
 }
 
 // tempChanges is the hourly temp-change check (no model): it reverts or asks
@@ -293,6 +326,16 @@ func (ap *App) maintenance(ctx context.Context) (string, error) {
 	for _, f := range ap.checks {
 		if p := f(ctx); p != "" {
 			problems = append(problems, p)
+		}
+	}
+	if raw, err := os.ReadFile(cfg.Path("schedule.json")); err == nil {
+		var es []sched.Entry
+		if err := json.Unmarshal(raw, &es); err != nil {
+			problems = append(problems, "schedule.json doesn't parse: "+err.Error())
+		} else {
+			for _, p := range sched.Validate(es) {
+				problems = append(problems, "schedule.json: "+p)
+			}
 		}
 	}
 	return strings.Join(problems, "\n"), nil

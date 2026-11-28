@@ -20,20 +20,99 @@ import (
 	"github.com/robfig/cron/v3"
 
 	"github.com/nathaniasSC2/exoskeleton/config"
+	"github.com/nathaniasSC2/exoskeleton/notice"
 	"github.com/nathaniasSC2/exoskeleton/proc"
 	"github.com/nathaniasSC2/exoskeleton/store"
 )
 
 type Entry struct {
-	Name       string `json:"name"`
-	Cron       string `json:"cron"`
-	Cmd        string `json:"cmd"`
-	Deliver    string `json:"deliver"` // "discord:<person>" | "" (log only)
+	Name string `json:"name"`
+	Cron string `json:"cron"`
+	Cmd  string `json:"cmd"`
+	// Class says what kind of thing the output is, and so where it goes
+	// (package notice): "now" (needs him today: a text, held through quiet
+	// hours unless Night), "fyi" (the morning digest), "morning" (the
+	// morning check, sent with the digest) or "feed" (something he asked to
+	// get: Deliver says where). Routed classes are deduplicated by key.
+	Class      string `json:"class,omitempty"`
+	Deliver    string `json:"deliver,omitempty"` // feed only: "discord:<person>" | "imessage:<person>"
+	Night      bool   `json:"night,omitempty"`   // now: text during quiet hours too
+	Remind     string `json:"remind,omitempty"`  // re-tell an open key this often ("6h"); default never
+	Forget     string `json:"forget,omitempty"`  // a key unseen this long is news again ("2h"); default 36h
+	Clears     bool   `json:"clears,omitempty"`  // reports every open problem each run: a missing key is fixed
 	TimeoutMin int    `json:"timeout_min"`
 	// Until makes an entry temporary: "YYYY-MM-DD" (through the end of that
 	// local day) or an RFC 3339 time. Past it the entry stops running, and
 	// nightly maintenance takes it out of schedule.json (app/temp.go).
 	Until string `json:"until,omitempty"`
+}
+
+// Routed reports whether the entry's output goes through the notice ledger.
+func (e Entry) Routed() bool { return notice.Classes[e.Class] }
+
+// Source is the entry as the notice ledger sees it.
+func (e Entry) Source() notice.Source {
+	r, _ := time.ParseDuration(e.Remind)
+	f, _ := time.ParseDuration(e.Forget)
+	return notice.Source{Name: e.Name, Class: e.Class, Night: e.Night, Remind: r, Forget: f, Clears: e.Clears}
+}
+
+// Validate checks schedule entries against the routing rule (vault
+// server/alert-routing): every entry has a class; a feed says where it goes
+// and the routed classes don't (the routing table decides). One line per
+// problem.
+func Validate(entries []Entry) []string {
+	var probs []string
+	names := map[string]bool{}
+	mornings := 0
+	for _, e := range entries {
+		name := e.Name
+		if name == "" {
+			name = "(unnamed)"
+		}
+		if names[e.Name] {
+			probs = append(probs, name+": the name is used twice")
+		}
+		names[e.Name] = true
+		if err := ValidCron(e.Cron); err != nil {
+			probs = append(probs, fmt.Sprintf("%s: cron %q: %v", name, e.Cron, err))
+		}
+		switch e.Class {
+		case "now", "fyi", "morning":
+			if e.Deliver != "" {
+				probs = append(probs, fmt.Sprintf("%s: class %s goes where the routing table says; drop \"deliver\"", name, e.Class))
+			}
+			if e.Class == "morning" {
+				mornings++
+			}
+		case "feed":
+			if e.Deliver == "" {
+				probs = append(probs, name+": a feed needs \"deliver\" (where he asked to get it)")
+			}
+		case "":
+			probs = append(probs, name+": no class (now, fyi, morning or feed); the rule is in the Server repo CLAUDE.md, \"Who tells Nathan\"")
+		default:
+			probs = append(probs, fmt.Sprintf("%s: unknown class %q", name, e.Class))
+		}
+		if e.Night && e.Class != "now" {
+			probs = append(probs, name+": night only means something for class now")
+		}
+		if e.Clears && !e.Routed() {
+			probs = append(probs, name+": clears needs a routed class (now or fyi)")
+		}
+		for field, d := range map[string]string{"remind": e.Remind, "forget": e.Forget} {
+			if d == "" {
+				continue
+			}
+			if v, err := time.ParseDuration(d); err != nil || v <= 0 {
+				probs = append(probs, fmt.Sprintf("%s: %s %q isn't a duration like 6h or 30m", name, field, d))
+			}
+		}
+	}
+	if mornings > 1 {
+		probs = append(probs, fmt.Sprintf("%d entries are class morning; the digest goes with one", mornings))
+	}
+	return probs
 }
 
 // UntilTime is when a temporary entry stops (ok=false: no until, or one that
@@ -75,7 +154,10 @@ type Scheduler struct {
 	// DeliverFiles sends text plus attachments. A cmd job attaches a file by
 	// printing a line "ATTACH: /absolute/path"; see Attachments.
 	DeliverFiles func(target, text string, files []string) error
-	Builtin      map[string]func(context.Context) (string, error) // in-process jobs
+	// Route takes the output of a routed entry (class now, fyi or morning)
+	// and returns what became of it (notice.Sent, Told or Silent).
+	Route   func(e Entry, text string, files []string, ok bool) int
+	Builtin map[string]func(context.Context) (string, error) // in-process jobs
 	// Routine runs a routine by id ("routine:12" entries); routines deliver
 	// their own messages.
 	Routine func(ctx context.Context, id int64) (string, error)
@@ -265,7 +347,10 @@ func (s *Scheduler) runCtx(parent context.Context, e Entry) {
 	if len(files) > 0 && s.DeliverFiles == nil {
 		text, files = out, nil // nothing can attach: send the lines as they are
 	}
-	if (text != "" || len(files) > 0) && e.Deliver != "" && s.Deliver != nil {
+	if e.Routed() && s.Route != nil {
+		delivered = s.Route(e, text, files, exit == 0)
+	} else if (text != "" || len(files) > 0) && e.Deliver != "" && s.Deliver != nil {
+		text = notice.Strip(text)
 		send := func() error { return s.Deliver(e.Deliver, text) }
 		if len(files) > 0 {
 			send = func() error { return s.DeliverFiles(e.Deliver, text, files) }
@@ -276,7 +361,8 @@ func (s *Scheduler) runCtx(parent context.Context, e Entry) {
 			delivered = 1
 		}
 	}
-	s.Store.DB.Exec(`UPDATE runs SET finished=?, exit=?, output=?, delivered=? WHERE id=?`, time.Now().Unix(), exit, out, delivered, runID)
+	// The record keeps what was said, without the routing keys.
+	s.Store.DB.Exec(`UPDATE runs SET finished=?, exit=?, output=?, delivered=? WHERE id=?`, time.Now().Unix(), exit, notice.Strip(out), delivered, runID)
 	slog.Info("scheduled run", "job", e.Name, "exit", exit, "chars", len(out), "delivered", delivered == 1)
 }
 

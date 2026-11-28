@@ -47,7 +47,8 @@ func (a *Agent) heartbeatWake(p *config.Person, last, now time.Time) string {
 		return fmt.Sprintf("job #%d finished", id)
 	}
 	var name string
-	if a.Store.DB.QueryRow(`SELECT name FROM runs WHERE exit<>0 AND started>? ORDER BY id LIMIT 1`, since).Scan(&name) == nil {
+	// A failure whose own message went out (or was told already) is told: no wake for it.
+	if a.Store.DB.QueryRow(`SELECT name FROM runs WHERE exit<>0 AND delivered=0 AND started>? ORDER BY id LIMIT 1`, since).Scan(&name) == nil {
 		return "the scheduled run " + name + " failed"
 	}
 	if a.Jobs != nil {
@@ -238,11 +239,16 @@ func (a *Agent) heartbeatDigest(p *config.Person, since, now time.Time, why stri
 	secs["jobs"] = jobsDone
 
 	failed := &section{title: "Scheduled runs that failed since then:"}
-	if rows, err := a.Store.DB.Query(`SELECT name,substr(output,1,200) FROM runs WHERE exit<>0 AND started>? ORDER BY id LIMIT 5`, since.Unix()); err == nil {
+	if rows, err := a.Store.DB.Query(`SELECT name,substr(output,1,200),delivered FROM runs WHERE exit<>0 AND started>? ORDER BY id LIMIT 5`, since.Unix()); err == nil {
 		for rows.Next() {
 			var n, o string
-			rows.Scan(&n, &o)
-			failed.lines = append(failed.lines, "- "+n+": "+oneLine(o, 200))
+			var d int
+			rows.Scan(&n, &o, &d)
+			told := ""
+			if d != 0 {
+				told = " (its own message told him; don't repeat it)"
+			}
+			failed.lines = append(failed.lines, "- "+n+told+": "+oneLine(o, 200))
 		}
 		rows.Close()
 	}
@@ -262,13 +268,24 @@ func (a *Agent) heartbeatDigest(p *config.Person, since, now time.Time, why stri
 	// Hourly runs must not repeat themselves: show everything already said unprompted today.
 	y, mo, d := now.In(loc).Date()
 	midnight := time.Date(y, mo, d, 0, 0, 0, 0, loc).Unix()
-	said := &section{title: "Already sent him unprompted today (don't repeat):"}
+	// Alerts the scheduler is holding for the morning count as told too (package notice).
+	said := &section{title: "Already sent him unprompted today, or queued for the morning (told: never raise these again):"}
 	if rows, err := a.Store.DB.Query(`SELECT started,reply FROM turns WHERE person=? AND kind='notice' AND channel<>'console' AND started>? ORDER BY id LIMIT 20`, p.ID, midnight); err == nil {
 		for rows.Next() {
 			var ts int64
 			var r string
 			rows.Scan(&ts, &r)
 			said.lines = append(said.lines, fmt.Sprintf("- %s: %s", time.Unix(ts, 0).In(loc).Format("3:04PM"), oneLine(r, 160)))
+		}
+		rows.Close()
+	}
+	if rows, err := a.Store.DB.Query(`SELECT kind,at,text FROM notice_queue WHERE target LIKE '%:' || ? ORDER BY id LIMIT 12`, p.ID); err == nil {
+		for rows.Next() {
+			var kind, text string
+			var ts int64
+			rows.Scan(&kind, &ts, &text)
+			when := map[string]string{"held": "text at the end of quiet hours", "fyi": "morning digest"}[kind]
+			said.lines = append(said.lines, fmt.Sprintf("- %s, queued for the %s: %s", time.Unix(ts, 0).In(loc).Format("3:04PM"), when, oneLine(text, 160)))
 		}
 		rows.Close()
 	}

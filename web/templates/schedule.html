@@ -5,6 +5,6 @@
 <td><form method="post" action="/schedule/{{.Name}}/run"><button>Run now</button></form></td></tr>{{end}}</tbody></table>
 <h2>Recent runs</h2>
 <table><thead><tr><th>job</th><th>started</th><th>exit</th><th>sent</th><th>output</th></tr></thead><tbody>
-{{range .Runs}}<tr class="{{if ne .Exit 0}}st-error{{end}}"><td>{{.Name}}</td><td>{{ts .Started}}</td><td>{{.Exit}}</td><td>{{if eq .Delivered 1}}✓{{end}}</td><td class="msg"><details><summary>{{or (clip .Output 100) "(silent)"}}</summary><pre>{{.Output}}</pre></details></td></tr>
+{{range .Runs}}<tr class="{{if ne .Exit 0}}st-error{{end}}"><td>{{.Name}}</td><td>{{ts .Started}}</td><td>{{.Exit}}</td><td>{{if eq .Delivered 1}}✓{{else if eq .Delivered 2}}<span title="already told: the ledger held it back">told</span>{{end}}</td><td class="msg"><details><summary>{{or (clip .Output 100) "(silent)"}}</summary><pre>{{.Output}}</pre></details></td></tr>
 {{else}}<tr><td colspan=5 class="empty">No runs yet.</td></tr>{{end}}</tbody></table>
 {{template "foot" .}}
