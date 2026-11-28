@@ -62,6 +62,10 @@ type Agent struct {
 	// would be skipped as idle (a market window, say): given the start of
 	// the last heartbeat that ran the model, it returns a reason or "".
 	HeartbeatWake func(last, now time.Time) string
+	// HeartbeatNotes adds a deployment's own lines to the heartbeat's input,
+	// under "Housekeeping:" (a duty that's due, say). Keep them short: they
+	// count against BudgetDigest.
+	HeartbeatNotes func(now time.Time) []string
 
 	chans  map[string]*Channel
 	mu     sync.Mutex
@@ -724,9 +728,9 @@ func (a *Agent) retrieval(p *config.Person, input string, turnID int64, replay b
 		}
 	}
 	if facts, _ := a.Store.SearchFacts(p.ID, input, factHits); len(facts) > 0 {
-		s := &section{title: "Saved facts that may be relevant:"}
+		s := &section{title: "Saved facts that may be relevant (id, as of):"}
 		for _, f := range facts {
-			s.lines = append(s.lines, fmt.Sprintf("- (%d) %s", f.ID, oneLine(f.Text, 400)))
+			s.lines = append(s.lines, fmt.Sprintf("- (%d, %s) %s", f.ID, time.Unix(f.AsOf, 0).In(a.Cfg.Loc).Format("Jan 2 2006"), oneLine(f.Text, 400)))
 		}
 		secs["facts"] = s
 	}
@@ -777,10 +781,15 @@ func (a *Agent) systemPrompt(p *config.Person) (string, string) {
 	// whole stays inside BudgetSystem whatever is in the database.
 	if facts, _ := a.Store.Facts(p.ID, true); len(facts) > 0 {
 		var lines []string
+		now := time.Now()
 		for _, f := range facts {
-			lines = append(lines, "- "+oneLine(f.Text, maxPinnedChars))
+			if !f.Expired(now) {
+				lines = append(lines, "- "+oneLine(f.Text, maxPinnedChars))
+			}
 		}
-		parts = append(parts, factsHeading(p.Name)+capLines(strings.Join(lines, "\n"), maxPinnedChars))
+		if len(lines) > 0 {
+			parts = append(parts, factsHeading(p.Name)+capLines(strings.Join(lines, "\n"), maxPinnedChars))
+		}
 	}
 	if in := capLines(a.Store.Get("interests:"+p.ID), maxInterestsChars); in != "" {
 		parts = append(parts, interestsHeading(p.Name)+in)

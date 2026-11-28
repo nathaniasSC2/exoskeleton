@@ -3,7 +3,7 @@
 <p class="dim">Pinned facts go into every system prompt, so keep them few and durable. Unpinned facts are pulled in only when a message mentions them, or through <code>recall</code>.</p>
 {{if .PrivateCount}}<p class="note">🔒 {{.Person}}'s memory is private: {{.PrivateCount}} saved facts.</p>{{else}}<form method="post" action="/memory" class="inline wide"><input type="hidden" name="person" value="{{.Person}}"><input type="hidden" name="op" value="add">
 <input name="text" placeholder="New fact" required><label><input type="checkbox" name="pinned" value="1"> pinned</label><button>Add</button></form>
-<table><tbody>{{range .Facts}}<tr><td class="n">{{.ID}}</td><td>{{if .Pinned}}📌 {{end}}{{.Text}}<small>{{.Source}} · {{ts .Created}}</small></td>
+<table><tbody>{{range .Facts}}<tr><td class="n">{{.ID}}</td><td>{{if .Pinned}}📌 {{end}}{{if .Expired $.Now}}<s>{{.Text}}</s>{{else}}{{.Text}}{{end}}<small>{{.Source}} · {{ts .Created}}{{if ne .AsOf .Created}} · as of {{ts .AsOf}}{{end}}{{if .Expires}} · {{if .Expired $.Now}}expired{{else}}expires{{end}} {{ts .Expires}}{{end}}</small></td>
 <td class="n"><form method="post" action="/memory" class="inline"><input type="hidden" name="person" value="{{.Person}}"><input type="hidden" name="id" value="{{.ID}}">
 {{if .Pinned}}<button name="op" value="unpin">unpin</button>{{else}}<button name="op" value="pin">pin</button>{{end}}
 <button name="op" value="delete" data-confirm="Delete this fact?">delete</button></form></td></tr>

@@ -44,6 +44,8 @@ func (c *Ctx) replayStub(name string, a Args) string {
 		return fmt.Sprintf("saved as fact #%d", n)
 	case "forget":
 		return "forgotten"
+	case "update_fact":
+		return fmt.Sprintf("fact %s updated", a.S("id"))
 	case "reminder":
 		return fmt.Sprintf("reminder #%d set", n)
 	case "routine":

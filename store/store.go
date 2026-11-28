@@ -120,6 +120,13 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("schema: %w", err)
 	}
 	db.Exec(`ALTER TABLE shadow ADD COLUMN rev TEXT NOT NULL DEFAULT ''`) // added 2026-10-11; fails harmlessly once present
+	// Facts got dates on 2026-11-28: as_of (when it was true; a fact saved
+	// before then counts from when it was saved), expires (0 = never) and
+	// updated (last update_fact).
+	db.Exec(`ALTER TABLE facts ADD COLUMN as_of INTEGER NOT NULL DEFAULT 0`)
+	db.Exec(`ALTER TABLE facts ADD COLUMN expires INTEGER NOT NULL DEFAULT 0`)
+	db.Exec(`ALTER TABLE facts ADD COLUMN updated INTEGER NOT NULL DEFAULT 0`)
+	db.Exec(`UPDATE facts SET as_of=created WHERE as_of=0`)
 	return &Store{DB: db}, nil
 }
 
@@ -427,83 +434,6 @@ func (s *Store) TraceRows(turn int64) ([]TraceRow, error) {
 		var r TraceRow
 		rows.Scan(&r.Seq, &r.Kind, &r.Name, &r.Body, &r.TS)
 		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
-// ---- facts ----
-
-type Fact struct {
-	ID           int64
-	Person, Text string
-	Pinned       bool
-	Source       string
-	Created      int64
-}
-
-func (s *Store) AddFact(person, text string, pinned bool, source string) (int64, error) {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return 0, fmt.Errorf("empty fact")
-	}
-	var dup int64
-	s.DB.QueryRow(`SELECT id FROM facts WHERE person=? AND text=?`, person, text).Scan(&dup)
-	if dup > 0 {
-		return dup, nil
-	}
-	res, err := s.DB.Exec(`INSERT INTO facts(person,text,pinned,source,created) VALUES(?,?,?,?,?)`, person, text, pinned, source, now())
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
-}
-
-func (s *Store) DeleteFact(person string, id int64) bool {
-	res, _ := s.DB.Exec(`DELETE FROM facts WHERE id=? AND person=?`, id, person)
-	n, _ := res.RowsAffected()
-	return n > 0
-}
-
-func (s *Store) PinFact(id int64, pinned bool) {
-	s.DB.Exec(`UPDATE facts SET pinned=? WHERE id=?`, pinned, id)
-}
-
-func (s *Store) Facts(person string, pinnedOnly bool) ([]Fact, error) {
-	q := `SELECT id,person,text,pinned,source,created FROM facts WHERE person=?`
-	if pinnedOnly {
-		q += ` AND pinned=1`
-	}
-	rows, err := s.DB.Query(q+` ORDER BY pinned DESC, id LIMIT 500`, person)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Fact
-	for rows.Next() {
-		var f Fact
-		rows.Scan(&f.ID, &f.Person, &f.Text, &f.Pinned, &f.Source, &f.Created)
-		out = append(out, f)
-	}
-	return out, rows.Err()
-}
-
-// SearchFacts returns unpinned facts relevant to text (pinned ones are always in the prompt).
-func (s *Store) SearchFacts(person, text string, limit int) ([]Fact, error) {
-	q := ftsQuery(text)
-	if q == "" {
-		return nil, nil
-	}
-	rows, err := s.DB.Query(`SELECT f.id,f.person,f.text,f.pinned,f.source,f.created FROM facts_fts x JOIN facts f ON f.id=x.rowid
-		WHERE facts_fts MATCH ? AND f.person=? AND f.pinned=0 ORDER BY rank LIMIT ?`, q, person, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Fact
-	for rows.Next() {
-		var f Fact
-		rows.Scan(&f.ID, &f.Person, &f.Text, &f.Pinned, &f.Source, &f.Created)
-		out = append(out, f)
 	}
 	return out, rows.Err()
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -239,9 +240,13 @@ func (a *Agent) Heartbeat(ctx context.Context) (string, error) {
 	if !sched.Manual(ctx) {
 		why = a.heartbeatWake(p, last, now)
 		if why == "" && a.Cfg.HeartbeatIdleSkip {
+			// Logged as well as recorded in runs: until 2026-11-28 a skip left
+			// nothing in the journal, so "is the skip working?" meant a query.
+			slog.Info("heartbeat skipped: nothing new", "since", last.In(a.Cfg.Loc).Format("Mon 15:04"))
 			return "skipped: nothing new since " + last.In(a.Cfg.Loc).Format("Mon 3:04 PM"), nil
 		}
 	}
+	slog.Info("heartbeat runs", "why", why, "since", last.In(a.Cfg.Loc).Format("Mon 15:04"))
 	input := a.heartbeatDigest(p, last, now, why)
 
 	ch, chat := a.lastChat(p)

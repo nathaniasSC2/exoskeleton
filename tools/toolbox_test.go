@@ -30,7 +30,7 @@ func TestChatSeesOnlyTheToolbox(t *testing.T) {
 		t.Fatalf("chat exposed %d tools", len(ex))
 	}
 	idx := ex[0].Desc
-	for _, want := range []string{"remember(fact)", "shell(command)", "start_job(task, dir?)"} {
+	for _, want := range []string{"remember(fact, as_of?, expires?)", "shell(command)", "start_job(task, dir?)"} {
 		if !strings.Contains(idx, want) {
 			t.Errorf("index missing %q", want)
 		}

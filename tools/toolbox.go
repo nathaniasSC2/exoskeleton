@@ -50,6 +50,7 @@ var meta = map[string]struct {
 	timeout       time.Duration
 }{
 	"remember":       {"memory", "save a durable fact about this person", true, 0},
+	"update_fact":    {"memory", "rewrite or merge a saved fact (id), or change its dates", true, 0},
 	"forget":         {"memory", "delete a saved fact by id", true, 0},
 	"recall":         {"memory", "search saved facts and older conversations", false, 0},
 	"reminder":       {"time", "one-off reminder: add, list, cancel", false, 0},

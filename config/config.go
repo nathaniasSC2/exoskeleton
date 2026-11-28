@@ -87,8 +87,13 @@ type Config struct {
 	Transcribe string // command that prints a transcript of the audio file given as its last argument ("" = off)
 	BackupDir  string // nightly database copies, 14 kept (default <data>/backups)
 
-	NotesMCP           string // MCP server for long-term notes (Basic Memory or anything with search_notes/read_note)
-	NotesSearch        string // search_type for note hints: vector (default) | hybrid | text
+	NotesMCP    string // MCP server for long-term notes (Basic Memory or anything with search_notes/read_note)
+	NotesSearch string // search_type for note hints: vector (default) | hybrid | text
+	// NotesDated names folders of dated history notes (daily logs, weekly
+	// reviews, a date in each name). Note hints skip ones older than
+	// NotesDatedDays: they were a fifth of all hints and mostly stale.
+	NotesDated         []string
+	NotesDatedDays     int
 	Heartbeat          string // cron for the heartbeat; "" = off (Run now still works)
 	QuietFrom, QuietTo int    // the heartbeat never messages in [from, to) local hours
 	// HeartbeatIdleSkip skips the model call on a tick where nothing changed
@@ -130,6 +135,17 @@ func hours(s string) []int {
 	for _, f := range strings.Split(s, ",") {
 		if n, err := strconv.Atoi(strings.TrimSpace(f)); err == nil && n >= 0 && n < 24 {
 			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// list reads a comma-separated list, dropping blanks.
+func list(s string) []string {
+	var out []string
+	for _, f := range strings.Split(s, ",") {
+		if f = strings.Trim(strings.TrimSpace(f), "/"); f != "" {
+			out = append(out, f)
 		}
 	}
 	return out
@@ -241,6 +257,8 @@ func LoadBrand(b Brand) (*Config, error) {
 		Transcribe:      env("TRANSCRIBE", ""),
 		NotesMCP:        env("NOTES_MCP", ""),
 		NotesSearch:     env("NOTES_SEARCH", "vector"),
+		NotesDated:      list(env("NOTES_DATED", "log,weekly")),
+		NotesDatedDays:  envInt("NOTES_DATED_DAYS", 14),
 		Heartbeat:       env("HEARTBEAT", ""),
 		QuietFrom:       envInt("QUIET_FROM", 22),
 		QuietTo:         envInt("QUIET_TO", 7),

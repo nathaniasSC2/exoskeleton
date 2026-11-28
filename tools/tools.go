@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -244,9 +243,24 @@ func New(cfg *config.Config, st *store.Store, jobs Jobs, notes NotesClient) *Reg
 			Required: []string{"text"}, Run: r.sendMessage,
 			Stub: func(*Ctx, Args) string { return "delivered (replay: nothing sent)" }},
 		{Name: "remember", Where: "both", SideEffect: true,
-			Desc:     "Save a durable fact about this person (preferences, plans, people, recurring things). Not for trivia or one-off chatter.",
-			Params:   map[string]any{"fact": str("One self-contained sentence")},
+			Desc: "Save a durable fact about this person (preferences, plans, people, recurring things). Not for trivia or one-off chatter. " +
+				"It answers with the nearest saved facts: when one says the same or is now out of date, merge them with update_fact instead of keeping both. " +
+				"A fact that names a coming date expires a week after it; give expires for a status that will go stale (a position held, a plan, a job search stage).",
+			Params: map[string]any{
+				"fact":    str("One self-contained sentence, dated if it can change (\"as of Nov 2026\")"),
+				"as_of":   str("Optional YYYY-MM-DD when this was true, if not today"),
+				"expires": str("Optional YYYY-MM-DD after which it's no longer true, or \"never\""),
+			},
 			Required: []string{"fact"}, Run: r.remember},
+		{Name: "update_fact", Where: "both", SideEffect: true,
+			Desc: "Rewrite a saved fact in place when it changed, or merge a near-duplicate into it (then forget the other). Ids appear in recall, remember and context.",
+			Params: map[string]any{
+				"id":      num("Fact id"),
+				"fact":    str("The whole new sentence (optional: omit to change only the dates)"),
+				"as_of":   str("Optional YYYY-MM-DD when the new text was true (default today when the text changes)"),
+				"expires": str("Optional YYYY-MM-DD, or \"never\""),
+			},
+			Required: []string{"id"}, Run: r.updateFact},
 		{Name: "forget", Where: "both", SideEffect: true,
 			Desc:     "Delete a saved fact by id (ids appear in recall results).",
 			Params:   map[string]any{"id": num("Fact id")},
@@ -543,43 +557,6 @@ func (r *Registry) sendFile(_ context.Context, c *Ctx, a Args) Result {
 		c.Attach(p)
 	}
 	return Result{Text: "Will send " + filepath.Base(p) + " with your reply."}
-}
-
-func (r *Registry) remember(_ context.Context, c *Ctx, a Args) Result {
-	id, err := r.Store.AddFact(c.Person.ID, a.S("fact"), false, fmt.Sprintf("turn %d", c.TurnID))
-	if err != nil {
-		return Result{Text: err.Error(), IsError: true}
-	}
-	return Result{Text: fmt.Sprintf("saved (fact %d)", id)}
-}
-
-func (r *Registry) forget(_ context.Context, c *Ctx, a Args) Result {
-	if r.Store.DeleteFact(c.Person.ID, a.I("id")) {
-		return Result{Text: "deleted"}
-	}
-	return Result{Text: "no such fact", IsError: true}
-}
-
-func (r *Registry) recall(_ context.Context, c *Ctx, a Args) Result {
-	q := a.S("query")
-	var b strings.Builder
-	facts, _ := r.Store.SearchFacts(c.Person.ID, q, 8)
-	for _, f := range facts {
-		fmt.Fprintf(&b, "fact %d: %s\n", f.ID, f.Text)
-	}
-	turns, _ := r.Store.SearchTurns(c.Person.ID, q, 8)
-	sort.Slice(turns, func(i, j int) bool { return turns[i].ID < turns[j].ID })
-	for _, t := range turns {
-		when := time.Unix(t.Started, 0).In(r.Cfg.Loc).Format("Jan 2 2006")
-		if t.Input != "" {
-			fmt.Fprintf(&b, "[%s] %s: %s\n", when, c.Person.Name, clip(t.Input, 300))
-		}
-		fmt.Fprintf(&b, "[%s] %s: %s\n", when, r.Cfg.Name, clip(t.Reply, 400))
-	}
-	if b.Len() == 0 {
-		return Result{Text: "nothing found"}
-	}
-	return Result{Text: b.String()}
 }
 
 // reminderAt reads a reminder time: "2006-01-02 15:04", seconds tolerated.

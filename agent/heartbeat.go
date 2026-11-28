@@ -270,12 +270,18 @@ func (a *Agent) heartbeatDigest(p *config.Person, since, now time.Time, why stri
 	}
 	secs["lists"] = &section{lines: []string{strings.Join(lists, " ")}}
 
+	if a.HeartbeatNotes != nil {
+		if lines := a.HeartbeatNotes(now); len(lines) > 0 {
+			secs["house"] = &section{title: "Housekeeping:", lines: lines}
+		}
+	}
+
 	if log := strings.TrimSpace(a.Store.Get("heartbeat:log")); log != "" {
 		secs["log"] = &section{title: "Your notes from the last heartbeat:", lines: []string{oneLine(log, 1200)}}
 	}
 
-	order := []string{"head", "conv", "jobs", "failed", "running", "said", "mine", "kinds", "lists", "log"}
-	trim := []string{"said", "jobs", "running", "failed", "log", "conv", "mine"} // cut first to last
+	order := []string{"head", "conv", "jobs", "failed", "running", "said", "mine", "kinds", "lists", "house", "log"}
+	trim := []string{"said", "jobs", "running", "failed", "log", "conv", "mine", "house"} // cut first to last
 	return fitSections(secs, order, trim, BudgetDigest, "\n\n")
 }
 

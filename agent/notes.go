@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +20,9 @@ import (
 // filter 0.71. Basic Memory's "hybrid" let keyword scores dominate (0.39); a
 // Qwen3 embedding model didn't beat the built-in one; a CPU reranker added
 // +0.06 but took 45 s. Daily logs are history, so at most one shows up, and
-// only when nothing better does.
+// only when nothing better does; dated history (daily logs, weekly reviews:
+// Cfg.NotesDated) older than Cfg.NotesDatedDays never does. In the 30 days
+// before 2026-11-27, 19% of hints were those, one weekly review 21 times.
 func (a *Agent) noteHints(input string) string {
 	if len(keywords(input)) == 0 || a.Reg == nil || a.Reg.Notes == nil {
 		return "" // "ok thanks" needs no notes
@@ -48,6 +52,8 @@ func (a *Agent) noteHints(input string) string {
 	var res struct {
 		Results []struct {
 			Title, Permalink, Content string
+			FilePath                  string `json:"file_path"`
+			UpdatedAt                 string `json:"updated_at"`
 			Score                     float64
 			Metadata                  map[string]any
 		}
@@ -72,6 +78,9 @@ func (a *Agent) noteHints(input string) string {
 			continue // chunks of the same note
 		}
 		seen[r.Permalink] = true
+		if a.oldDated(r.Permalink, r.FilePath, r.UpdatedAt, time.Now()) {
+			continue
+		}
 		isLog := strings.Contains(r.Permalink, "/log/")
 		if isLog && (logs > 0 || n >= 2) {
 			continue
@@ -94,6 +103,44 @@ func (a *Agent) noteHints(input string) string {
 	}
 	hintCache.put(q, b.String())
 	return b.String()
+}
+
+var datedName = regexp.MustCompile(`(\d{4})-(\d{2})-(\d{2})`)
+
+// oldDated reports whether a hit is dated history (in one of Cfg.NotesDated's
+// folders) older than Cfg.NotesDatedDays: by the date in its name, else by
+// when it was last changed.
+func (a *Agent) oldDated(permalink, file, updated string, now time.Time) bool {
+	if len(a.Cfg.NotesDated) == 0 || a.Cfg.NotesDatedDays <= 0 {
+		return false
+	}
+	path := strings.TrimSuffix(file, ".md")
+	if path == "" {
+		path = permalink
+	}
+	segs := strings.Split(strings.Trim(path, "/"), "/")
+	if len(segs) < 2 {
+		return false
+	}
+	dated := false
+	for _, s := range segs[:len(segs)-1] {
+		if slices.Contains(a.Cfg.NotesDated, s) {
+			dated = true
+		}
+	}
+	if !dated {
+		return false
+	}
+	cut := now.AddDate(0, 0, -a.Cfg.NotesDatedDays)
+	if m := datedName.FindString(segs[len(segs)-1]); m != "" {
+		if d, err := time.ParseInLocation("2006-01-02", m, a.Cfg.Loc); err == nil {
+			return d.AddDate(0, 0, 1).Before(cut)
+		}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, updated); err == nil {
+		return t.Before(cut)
+	}
+	return false
 }
 
 // firstProse skips frontmatter and headings and returns the first real text.

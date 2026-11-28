@@ -461,7 +461,7 @@ func (s *Server) memory(w http.ResponseWriter, r *http.Request) {
 		s.Render(w, "memory", map[string]any{"Person": p, "People": s.Agent.Cfg.People, "PrivateCount": len(facts)})
 		return
 	}
-	s.Render(w, "memory", map[string]any{"Person": p, "People": s.Agent.Cfg.People, "Facts": facts})
+	s.Render(w, "memory", map[string]any{"Person": p, "People": s.Agent.Cfg.People, "Facts": facts, "Now": time.Now()})
 }
 
 func (s *Server) memoryPost(w http.ResponseWriter, r *http.Request) {
