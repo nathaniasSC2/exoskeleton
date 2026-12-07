@@ -258,8 +258,9 @@ func TestGuardStillAsks(t *testing.T) {
 	if ps := r.PendingFor(alex.ID); len(ps) != 0 {
 		t.Errorf("expired still pending: %+v", ps)
 	}
-	// Replays and the heartbeat hold the same calls but keep nothing pending.
-	for _, x := range []*Ctx{{Person: alex, Engine: "claude", Replay: true}, {Person: alex, Engine: "claude", Set: "heartbeat"}} {
+	// Replays, the heartbeat and console tests hold the same calls but keep nothing pending.
+	for _, x := range []*Ctx{{Person: alex, Engine: "claude", Replay: true}, {Person: alex, Engine: "claude", Set: "heartbeat"},
+		{Person: alex, Engine: "claude", Channel: "console"}} {
 		x.Taint("fetch")
 		if res := r.Call(context.Background(), x, "forget", Args{"id": 2}); !strings.Contains(res.Text, "injection guard") {
 			t.Errorf("set %q replay %v: %q", x.Set, x.Replay, res.Text)

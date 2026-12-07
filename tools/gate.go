@@ -108,9 +108,11 @@ var pendingMu sync.Mutex
 func pendingKey(person string) string { return "pending:" + person }
 
 // tracksPending: the person's own conversation keeps held calls (chat, voice,
-// wrap-ups, routines). The heartbeat and agents' own sets don't: there's no
-// conversation for the yes to come back to.
-func tracksPending(c *Ctx) bool { return c.Person != nil && !c.Replay && c.Set == "" }
+// wrap-ups, routines). The heartbeat and agents' own sets don't (there's no
+// conversation for the yes to come back to), and neither do console tests.
+func tracksPending(c *Ctx) bool {
+	return c.Person != nil && !c.Replay && c.Set == "" && c.Channel != "console"
+}
 
 func (r *Registry) loadPending(person string, now time.Time) []Pending {
 	var ps []Pending
