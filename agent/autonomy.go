@@ -107,6 +107,17 @@ Nobody messaged you: this is a recurring task you were asked to run. Do the task
 
 If notify is "notable" and there's nothing new or worth their attention, reply with exactly SILENT and nothing else.`
 
+// routineOpts: a routine written in a turn that read the web (its task
+// carries tools.WebMark) starts every run tainted, so what the injection
+// guard holds still waits for the person's yes.
+func routineOpts(task string) turnOpts {
+	o := turnOpts{noRecent: true, system: routineBrief, deny: map[string]bool{"routine": true, "cancel_job": true}}
+	if strings.Contains(task, tools.WebMark) {
+		o.taint = "a routine written after a web read"
+	}
+	return o
+}
+
 // RunRoutine runs one routine now (the scheduler's hook).
 func (a *Agent) RunRoutine(ctx context.Context, id int64) (string, error) {
 	r, err := a.Store.Routine(id)
@@ -126,8 +137,7 @@ func (a *Agent) RunRoutine(ctx context.Context, id int64) (string, error) {
 	}
 	input := fmt.Sprintf("Routine #%d %q (runs %s, notify %s). Task:\n%s", r.ID, r.Name, r.Cron, r.Notify, r.Task)
 	tid := a.Store.StartTurn(p.ID, r.Channel, r.Chat, "routine", input)
-	out := a.runTurnOpts(ctx, p, tid, r.Channel, r.Chat, input, nil, turnOpts{noRecent: true, system: routineBrief,
-		deny: map[string]bool{"routine": true, "cancel_job": true}})
+	out := a.runTurnOpts(ctx, p, tid, r.Channel, r.Chat, input, nil, routineOpts(r.Task))
 	if out.err != nil && out.err.Err != nil {
 		a.Store.RoutineRan(id, "failed: "+out.err.Err.Error())
 		return "", out.err.Err

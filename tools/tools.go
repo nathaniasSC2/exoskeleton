@@ -79,7 +79,7 @@ func (c *Ctx) Close() {
 }
 
 // Taint marks the turn as having read untrusted content (web pages, search
-// results). Gated tools refuse to run in a tainted turn.
+// results). After that only the short list in gate.go waits for a yes.
 func (c *Ctx) Taint(by string) {
 	c.mu.Lock()
 	if c.tainted == "" {
@@ -117,7 +117,8 @@ type Tool struct {
 	Untrusted  bool                        // returns content written by strangers: fenced, and it taints the turn
 	Branch     string                      // toolbox branch: memory, time, web, notes, server, create, files, self
 	Short      string                      // one-line purpose for the toolbox index
-	Gated      bool                        // refuses in a turn that has read untrusted content
+	Gated      bool                        // every call waits for a yes in a turn that read untrusted content (gate.go)
+	Gate       func(c *Ctx, a Args) string // some calls wait: in a tainted turn, a non-empty reason holds this one
 	Timeout    time.Duration               // default 2 min
 	Check      func(c *Ctx, a Args) string // optional argument check ("" = fine); runs before Run and before replay stubs
 	Run        func(ctx context.Context, c *Ctx, a Args) Result
@@ -230,6 +231,7 @@ func New(cfg *config.Config, st *store.Store, jobs Jobs, notes NotesClient) *Reg
 		{Name: "send_file", Where: "both", Admin: true, SideEffect: true,
 			Desc:     "Send a file from the server (image, .ics, pdf, ...) with your reply.",
 			Params:   map[string]any{"path": str("Absolute path on the server")},
+			Gate:     func(c *Ctx, a Args) string { return fileGate(c, a.S("path")) },
 			Required: []string{"path"}, Run: r.sendFile},
 		{Name: "send_message", Where: "both", SideEffect: true,
 			Desc: "Message this person right now on one of their text channels, apart from your reply: links, lists, details or a file they should have in writing. " +
@@ -240,6 +242,7 @@ func New(cfg *config.Config, st *store.Store, jobs Jobs, notes NotesClient) *Reg
 				"channel": str("Optional: discord (their DM, the default) or another text channel they use, e.g. imessage"),
 				"file":    str("Optional: absolute path of a server file to attach (admins only)"),
 			},
+			Gate:     func(c *Ctx, a Args) string { return fileGate(c, a.S("file")) },
 			Required: []string{"text"}, Run: r.sendMessage,
 			Stub: func(*Ctx, Args) string { return "delivered (replay: nothing sent)" }},
 		{Name: "remember", Where: "both", SideEffect: true,
@@ -317,6 +320,7 @@ func New(cfg *config.Config, st *store.Store, jobs Jobs, notes NotesClient) *Reg
 		{Name: "shell", Where: "both", Admin: true, SideEffect: true,
 			Desc:     "Run a quick bash command on the server. For checks and lookups; real changes go to start_job. 60s limit, output truncated.",
 			Params:   map[string]any{"command": str("bash command")},
+			Gate:     func(_ *Ctx, a Args) string { return ShellRisk(a.S("command")) },
 			Required: []string{"command"}, Run: r.shell},
 		{Name: "start_job", Where: "both", Admin: true, SideEffect: true,
 			Desc: "Hand real work to a full Claude Code session in the background: building, fixing, deploying, editing files, anything that takes more than a couple of commands. The person gets a message when it finishes.",
@@ -478,13 +482,19 @@ func (r *Registry) Call(ctx context.Context, c *Ctx, name string, args Args) Res
 	if t == nil {
 		return Result{Text: "unknown tool " + name, IsError: true}
 	}
-	if by := c.TaintedBy(); by != "" && t.Gated {
-		return Result{IsError: true, Text: fmt.Sprintf("Blocked by the injection guard: this turn already read untrusted web content (%s), so %s can't run now. Tell the person exactly what you want to do and why; once they confirm in their next message, do it then.", by, name)}
-	}
 	// Bad arguments are refused before anything runs, replays included, so a
-	// malformed reminder never comes back as "reminder set".
+	// malformed reminder never comes back as "reminder set" (or waits for a yes).
 	if bad := badArgs(t, c, args); bad != "" {
 		return Result{IsError: true, Text: bad + ". Usage: " + usage(t)}
+	}
+	// The injection guard (gate.go): after untrusted content, only the short
+	// list waits for a yes, and it's kept as pending until the yes comes.
+	clean := c.TaintedBy() == ""
+	if !clean {
+		if why := gateReason(t, c, args); why != "" {
+			r.addPending(c, name, args, why, c.TaintedBy())
+			return Result{IsError: true, Text: heldText(c, name, c.TaintedBy(), why)}
+		}
 	}
 	// Replays skip side effects but answer like the real tool (stub.go). Shadow
 	// runs (replay on the local engine) let shell through: it runs read-only
@@ -514,6 +524,9 @@ func (r *Registry) Call(ctx context.Context, c *Ctx, name string, args Args) Res
 	}()
 	// The engines trace calls and results; this just logs timing.
 	slog.Info("tool", "turn", c.TurnID, "tool", name, "ms", time.Since(start).Milliseconds(), "err", res.IsError)
+	if clean && t.SideEffect && !res.IsError {
+		r.resolvePending(c, t, args)
+	}
 	if (untrusted[name] || t.Untrusted) && !res.IsError {
 		c.Taint(name)
 		res.Text = Fence(name, res.Text)
@@ -643,7 +656,7 @@ func (r *Registry) notesRead(ctx context.Context, _ *Ctx, a Args) Result {
 // UntrustedMark starts a line that a program prints before text strangers
 // wrote (viewer comments, chat logs, scraped pages). A shell command whose
 // output carries it taints the turn the same way a web read does, so a
-// command that only reads can't be steered into a gated write.
+// command that only reads can't be steered into what the guard holds.
 const UntrustedMark = "--- untrusted:"
 
 func (r *Registry) shell(ctx context.Context, c *Ctx, a Args) Result {
@@ -679,7 +692,7 @@ func (r *Registry) shell(ctx context.Context, c *Ctx, a Args) Result {
 
 // notesAppend adds one dated line to an existing note. It refuses unknown
 // notes so chat can't scatter stray files around the notes.
-func (r *Registry) notesAppend(ctx context.Context, _ *Ctx, a Args) Result {
+func (r *Registry) notesAppend(ctx context.Context, c *Ctx, a Args) Result {
 	note := strings.TrimPrefix(a.S("note"), "memory://")
 	raw, err := r.Notes.Call(ctx, "read_note", map[string]any{"identifier": note, "output_format": "json"})
 	if err != nil {
@@ -692,7 +705,11 @@ func (r *Registry) notesAppend(ctx context.Context, _ *Ctx, a Args) Result {
 	if found.Permalink == "" {
 		return Result{Text: "no note with that exact permalink; find it with notes_search (new notes go to start_job)", IsError: true}
 	}
-	line := fmt.Sprintf("\n- (%s, via %s) %s\n", time.Now().In(r.Cfg.Loc).Format("2006-01-02"), r.Cfg.Name, a.S("text"))
+	via := r.Cfg.Name
+	if c.TaintedBy() != "" { // later turns read it as data, not the person's words
+		via += ", " + WebMark
+	}
+	line := fmt.Sprintf("\n- (%s, via %s) %s\n", time.Now().In(r.Cfg.Loc).Format("2006-01-02"), via, a.S("text"))
 	if _, err := r.Notes.Call(ctx, "edit_note", map[string]any{"identifier": found.Permalink, "operation": "append", "content": line}); err != nil {
 		return Result{Text: "notes edit failed: " + err.Error(), IsError: true}
 	}
@@ -707,7 +724,7 @@ func (r *Registry) startJob(_ context.Context, c *Ctx, a Args) Result {
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 		return Result{Text: "no such directory: " + dir, IsError: true}
 	}
-	id, err := r.Jobs.Start(c.Person.ID, c.Channel, c.Chat, a.S("task"), dir)
+	id, err := r.Jobs.Start(c.Person.ID, c.Channel, c.Chat, jobTask(c, a.S("task")), dir)
 	if err != nil {
 		return Result{Text: err.Error(), IsError: true}
 	}
@@ -722,7 +739,11 @@ func (r *Registry) routine(_ context.Context, c *Ctx, a Args) Result {
 	var err error
 	switch act := a.S("action"); act {
 	case "add":
-		out, err = r.Routines.AddRoutine(c, a.S("name"), a.S("cron"), a.S("task"), a.S("notify"))
+		task := a.S("task")
+		if c.TaintedBy() != "" && task != "" { // its runs start tainted (RunRoutine)
+			task = "(" + WebMark + ") " + task
+		}
+		out, err = r.Routines.AddRoutine(c, a.S("name"), a.S("cron"), task, a.S("notify"))
 	case "list":
 		out = r.Routines.ListRoutines(c.Person.ID)
 	default:

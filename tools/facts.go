@@ -36,6 +36,9 @@ func (r *Registry) remember(_ context.Context, c *Ctx, a Args) Result {
 		asOf = now
 	}
 	text := a.S("fact")
+	if c.TaintedBy() != "" {
+		text = markWeb(text)
+	}
 	exp, auto, err := factExpiry(a.S("expires"), text, asOf, loc)
 	if err != nil {
 		return Result{Text: "expires: " + err.Error(), IsError: true}
@@ -78,6 +81,9 @@ func (r *Registry) updateFact(_ context.Context, c *Ctx, a Args) Result {
 	var u store.FactUpdate
 	text := old.Text
 	if t := a.S("fact"); t != "" {
+		if c.TaintedBy() != "" {
+			t = markWeb(t)
+		}
 		u.Text, text = &t, t
 	}
 	if s := a.S("as_of"); s != "" {

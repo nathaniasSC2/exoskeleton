@@ -43,28 +43,29 @@ func AddBranch(key, label, before string) {
 }
 
 // tool metadata kept here so tools.go stays readable: branch, index line,
-// whether reading untrusted content blocks it.
+// whether every call waits for a yes after untrusted content (gate.go; most
+// tools don't, and shell and send_file hold only some calls with Tool.Gate).
 var meta = map[string]struct {
 	branch, short string
 	gated         bool
 	timeout       time.Duration
 }{
-	"remember":       {"memory", "save a durable fact about this person", true, 0},
-	"update_fact":    {"memory", "rewrite or merge a saved fact (id), or change its dates", true, 0},
+	"remember":       {"memory", "save a durable fact about this person", false, 0},
+	"update_fact":    {"memory", "rewrite or merge a saved fact (id), or change its dates", false, 0},
 	"forget":         {"memory", "delete a saved fact by id", true, 0},
 	"recall":         {"memory", "search saved facts and older conversations", false, 0},
 	"reminder":       {"time", "one-off reminder: add, list, cancel", false, 0},
-	"routine":        {"time", "recurring task you run on a schedule", true, 0},
+	"routine":        {"time", "recurring task you run on a schedule", false, 0},
 	"web_search":     {"web", "search the web", false, 0},
 	"fetch":          {"web", "read a web page as text", false, 0},
 	"notes_search":   {"notes", "search the notes", false, 0},
 	"notes_read":     {"notes", "read a note", false, 0},
-	"notes_append":   {"notes", "append a dated line to an existing note", true, 0},
-	"shell":          {"server", "quick bash check (60s)", true, 0},
+	"notes_append":   {"notes", "append a dated line to an existing note", false, 0},
+	"shell":          {"server", "quick bash check (60s)", false, 0},
 	"jobs":           {"server", "status of background jobs", false, 0},
-	"start_job":      {"server", "hand real work (edit, build, deploy, fix) to a background Claude Code session", true, 0},
+	"start_job":      {"server", "hand real work (edit, build, deploy, fix) to a background Claude Code session", false, 0},
 	"cancel_job":     {"server", "stop a background job", false, 0},
-	"send_file":      {"files", "send a server file with your reply", true, 0},
+	"send_file":      {"files", "send a server file with your reply", false, 0},
 	"send_message":   {"files", "message them now on a text channel (their Discord DM by default)", false, 0},
 	"set_interests":  {"self", "replace the interests list", false, 0},
 	"set_open_loops": {"self", "replace the open-loops list", false, 0},
@@ -216,11 +217,11 @@ func (r *Registry) KitTools() []*Tool {
 	for _, k := range r.Jobs.Kits() {
 		k := k
 		out = append(out, &Tool{Name: k.Name, Where: "both", Admin: true, SideEffect: true, Desc: k.Desc,
-			Branch: "create", Short: k.Short, Gated: true,
+			Branch: "create", Short: k.Short,
 			Params:   map[string]any{"task": str("Complete, self-contained instructions; the session doesn't see this chat")},
 			Required: []string{"task"},
 			Run: func(_ context.Context, c *Ctx, a Args) Result {
-				id, err := r.Jobs.StartKit(c.Person.ID, c.Channel, c.Chat, a.S("task"), k.Dir, k.Name)
+				id, err := r.Jobs.StartKit(c.Person.ID, c.Channel, c.Chat, jobTask(c, a.S("task")), k.Dir, k.Name)
 				if err != nil {
 					return Result{Text: err.Error(), IsError: true}
 				}
