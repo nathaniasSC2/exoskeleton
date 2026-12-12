@@ -32,6 +32,7 @@ const (
 type call struct {
 	at        time.Time
 	name, sig string
+	raw       string // the call as made, for the report
 	watching  bool // only waits for or looks at something; never work by itself
 }
 
@@ -53,7 +54,8 @@ var digits = regexp.MustCompile(`[0-9]+`)
 func (p *progress) addCall(at time.Time, name string, input any) {
 	in, _ := json.Marshal(input)
 	sig := name + " " + digits.ReplaceAllString(strings.Join(strings.Fields(string(in)), " "), "0")
-	p.calls = append(p.calls, call{at: at, name: name, sig: sig, watching: watching(name, input)})
+	raw := name + " " + strings.Join(strings.Fields(string(in)), " ")
+	p.calls = append(p.calls, call{at: at, name: name, sig: sig, raw: raw, watching: watching(name, input)})
 	if len(p.calls) > 2000 {
 		p.calls = p.calls[len(p.calls)-1000:]
 	}
@@ -97,7 +99,7 @@ func (p *progress) judge(now time.Time, window time.Duration) (bool, string) {
 		n++
 		seen[c.sig]++
 		if seen[c.sig] > topN {
-			top, topN = c.sig, seen[c.sig]
+			top, topN = c.raw, seen[c.sig]
 		}
 		if c.watching {
 			watch++

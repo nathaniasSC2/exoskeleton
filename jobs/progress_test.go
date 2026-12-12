@@ -72,7 +72,7 @@ func TestJudge(t *testing.T) {
 		stuck.addCall(at(m), "Bash", bash("pgrep -f longrender.py"))
 	}
 	cpu(&stuck, 100*time.Millisecond)
-	if ok, why := stuck.judge(now, win); ok || !strings.Contains(why, "most repeated 10 times") {
+	if ok, why := stuck.judge(now, win); ok || !strings.Contains(why, "most repeated 10 times") || !strings.Contains(why, "sleep 60") {
 		t.Errorf("a self-watching loop should stall: %v %s", ok, why)
 	}
 
