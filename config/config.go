@@ -68,9 +68,14 @@ type Config struct {
 	ProbeModel   string
 	TurnTimeout  time.Duration // Claude turns
 	LocalTimeout time.Duration // local turns: thinking is slow on modest hardware, and a late answer beats a broken one
-	JobTimeout   time.Duration
-	CheckIn      time.Duration // a chat turn still running this long sends a progress note (0 = never)
-	MaxJobs      int
+	// JobTimeout is when a job is first checked for progress (a job can ask
+	// for its own time, jobs.Opts.Limit). A job still doing real work goes on,
+	// checked again every JobCheck, until JobCeiling; one that isn't is stopped.
+	JobTimeout time.Duration
+	JobCheck   time.Duration
+	JobCeiling time.Duration
+	CheckIn    time.Duration // a chat turn still running this long sends a progress note (0 = never)
+	MaxJobs    int
 	// JobScratch are a job's scratch directories, with {id} for its number
 	// (default /tmp/j{id}): removed when the job ends, and by maintenance once
 	// they're two days old with no job running.
@@ -244,6 +249,8 @@ func LoadBrand(b Brand) (*Config, error) {
 		TurnTimeout:     time.Duration(envInt("TURN_TIMEOUT_S", 420)) * time.Second,
 		LocalTimeout:    time.Duration(envInt("LOCAL_TIMEOUT_S", 600)) * time.Second,
 		JobTimeout:      time.Duration(envInt("JOB_TIMEOUT_M", 90)) * time.Minute,
+		JobCheck:        time.Duration(envInt("JOB_CHECK_M", 20)) * time.Minute,
+		JobCeiling:      time.Duration(envInt("JOB_CEILING_M", 240)) * time.Minute,
 		CheckIn:         time.Duration(envInt("CHECKIN_S", 180)) * time.Second,
 		MaxJobs:         envInt("MAX_JOBS", 2),
 		JobScratch:      scratch(env("JOB_SCRATCH", "/tmp/j{id}")),

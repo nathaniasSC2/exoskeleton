@@ -55,6 +55,7 @@ type Runner struct {
 	mu        sync.Mutex
 	cancels   map[int64]context.CancelFunc // queued jobs waiting for a slot
 	cancelled map[int64]bool               // running jobs that were stopped on purpose
+	stalled   map[int64]string             // running jobs stopped by the progress check, and what it saw
 }
 
 const progressEvery = 30 * time.Minute // a running job's progress note
@@ -65,13 +66,34 @@ func (r *Runner) unitName(id int64) string { return fmt.Sprintf("%s-job-%d", r.C
 
 func New(cfg *config.Config, st *store.Store) *Runner {
 	r := &Runner{Cfg: cfg, Store: st, sem: make(chan struct{}, max(1, cfg.MaxJobs)),
-		cancels: map[int64]context.CancelFunc{}, cancelled: map[int64]bool{}, kits: loadKits(cfg.Path("kits.json"))}
+		cancels: map[int64]context.CancelFunc{}, cancelled: map[int64]bool{}, stalled: map[int64]string{}, kits: loadKits(cfg.Path("kits.json"))}
 	st.DB.Exec(`ALTER TABLE jobs ADD COLUMN kit TEXT NOT NULL DEFAULT 'general'`) // no-ops once they exist
 	st.DB.Exec(`ALTER TABLE jobs ADD COLUMN files TEXT NOT NULL DEFAULT ''`)
 	st.DB.Exec(`ALTER TABLE jobs ADD COLUMN brain TEXT NOT NULL DEFAULT 'claude'`)
 	st.DB.Exec(`ALTER TABLE jobs ADD COLUMN model TEXT NOT NULL DEFAULT ''`)
 	st.DB.Exec(`ALTER TABLE jobs ADD COLUMN effort TEXT NOT NULL DEFAULT ''`)
+	st.DB.Exec(`ALTER TABLE jobs ADD COLUMN limit_s INTEGER NOT NULL DEFAULT 0`)
 	return r
+}
+
+// limits are a job's: when it is first checked for progress, how often after
+// that, and when it stops whatever it's doing.
+func (r *Runner) limits(id int64) (limit, every, ceiling time.Duration) {
+	limit, every, ceiling = r.Cfg.JobTimeout, r.Cfg.JobCheck, r.Cfg.JobCeiling
+	var s int64
+	if r.Store != nil {
+		r.Store.DB.QueryRow(`SELECT limit_s FROM jobs WHERE id=?`, id).Scan(&s)
+	}
+	if s > 0 {
+		limit = time.Duration(s) * time.Second
+	}
+	if limit <= 0 {
+		limit = 90 * time.Minute
+	}
+	if every <= 0 {
+		every = 20 * time.Minute
+	}
+	return limit, every, max(ceiling, limit)
 }
 
 // Resume re-attaches to jobs that were running (or still queued) when exo
@@ -95,7 +117,7 @@ func (r *Runner) Resume() {
 	rows.Close()
 	for _, x := range ps {
 		if x.st == "queued" {
-			ctx, cancel := context.WithTimeout(context.Background(), r.Cfg.JobTimeout)
+			ctx, cancel := context.WithTimeout(context.Background(), max(r.Cfg.JobCeiling, r.Cfg.JobTimeout)) // the longest a job may wait for a slot
 			r.mu.Lock()
 			r.cancels[x.id] = cancel
 			r.mu.Unlock()
@@ -186,6 +208,9 @@ type Opts struct {
 	Kit    string
 	Model  string // a model id or alias for this job only
 	Effort string // low | medium | high | xhigh | max
+	// Limit is when the job is first checked for progress (0 = Cfg.JobTimeout).
+	// It goes on past it while it's still working, up to Cfg.JobCeiling.
+	Limit time.Duration
 }
 
 var efforts = map[string]bool{"": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true}
@@ -205,17 +230,23 @@ func (r *Runner) StartOpts(person, channel, chat, task, dir string, o Opts) (int
 	if strings.ContainsAny(o.Model, " \t\n") || strings.HasPrefix(o.Model, "-") {
 		return 0, fmt.Errorf("bad model name %q", o.Model)
 	}
+	if o.Limit < 0 {
+		return 0, fmt.Errorf("bad limit %s", o.Limit)
+	}
+	if c := r.Cfg.JobCeiling; c > 0 && o.Limit > c {
+		o.Limit = c
+	}
 	task = strings.TrimSpace(task)
 	if task == "" {
 		return 0, fmt.Errorf("empty task")
 	}
-	res, err := r.Store.DB.Exec(`INSERT INTO jobs(person,channel,chat,task,workdir,created,kit,model,effort) VALUES(?,?,?,?,?,?,?,?,?)`,
-		person, channel, chat, task, dir, time.Now().Unix(), kit, o.Model, o.Effort)
+	res, err := r.Store.DB.Exec(`INSERT INTO jobs(person,channel,chat,task,workdir,created,kit,model,effort,limit_s) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		person, channel, chat, task, dir, time.Now().Unix(), kit, o.Model, o.Effort, int64(o.Limit.Seconds()))
 	if err != nil {
 		return 0, err
 	}
 	id, _ := res.LastInsertId()
-	ctx, cancel := context.WithTimeout(context.Background(), r.Cfg.JobTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), max(r.Cfg.JobCeiling, r.Cfg.JobTimeout)) // the longest a job may wait for a slot
 	r.mu.Lock()
 	r.cancels[id] = cancel
 	r.mu.Unlock()
@@ -302,6 +333,7 @@ func (r *Runner) run(ctx context.Context, id int64, person, channel, chat, task,
 	if je != "" {
 		useEffort = je
 	}
+	_, _, ceiling := r.limits(id)
 	model := []string{"--model", useModel, "--effort", useEffort}
 	if ag := r.Cfg.Agents(); ag != "" {
 		model = append(model, "--agents", ag)
@@ -324,7 +356,9 @@ func (r *Runner) run(ctx context.Context, id int64, person, channel, chat, task,
 		"-p", "StandardInput=file:"+base+".prompt",
 		"-p", "StandardOutput=file:"+logPath,
 		"-p", "StandardError=file:"+base+".err",
-		"-p", fmt.Sprintf("RuntimeMaxSec=%d", int(r.Cfg.JobTimeout.Seconds())),
+		// The hard stop, kept by systemd even while exo is down; the progress
+		// check in watch stops a stalled job sooner.
+		"-p", fmt.Sprintf("RuntimeMaxSec=%d", int(ceiling.Seconds())),
 		"-p", "MemoryMax=8G",
 		"--setenv=HOME="+home,
 		"--setenv=PATH="+home+"/.local/bin:/usr/local/bin:/usr/bin:/bin",
@@ -359,6 +393,8 @@ func (r *Runner) watch(id int64, person, channel, chat, kit string, start time.T
 	est := usageEstimator{last: map[string]map[string]any{}, model: map[string]string{}}
 	var off int64
 	lastAct := "no output yet" // the session's latest step, for progress notes
+	var prog progress
+	limit, every, ceiling := r.limits(id)
 	scan := func() {
 		f, err := os.Open(logPath)
 		if err != nil {
@@ -379,6 +415,12 @@ func (r *Runner) watch(id int64, person, channel, chat, kit string, start time.T
 			}
 			est.add(ev)
 			if msg, _ := ev["message"].(map[string]any); ev["type"] == "assistant" && msg != nil {
+				at := time.Now() // when it was read, unless the event says (a re-attach reads old ones)
+				if ts, _ := ev["timestamp"].(string); ts != "" {
+					if t, err := time.Parse(time.RFC3339Nano, ts); err == nil && t.Before(at) {
+						at = t
+					}
+				}
 				content, _ := msg["content"].([]any)
 				for _, c := range content {
 					c, _ := c.(map[string]any)
@@ -389,6 +431,8 @@ func (r *Runner) watch(id int64, person, channel, chat, kit string, start time.T
 						}
 					case "tool_use":
 						lastAct = fmt.Sprintf("running %v", c["name"])
+						name, _ := c["name"].(string)
+						prog.addCall(at, name, c["input"])
 					}
 				}
 			}
@@ -406,16 +450,55 @@ func (r *Runner) watch(id int64, person, channel, chat, kit string, start time.T
 	for !nextNote.After(time.Now()) {
 		nextNote = nextNote.Add(progressEvery)
 	}
+	// The first progress check is at its limit, but never before there are
+	// CPU samples to judge by (a re-attach starts without any).
+	nextCheck := start.Add(limit)
+	if t := time.Now().Add(stallWait); nextCheck.Before(t) {
+		nextCheck = t
+	}
+	var lastCPU time.Time
+	checked, stopping := "", false // what the last check saw, while it let the job go on
 	for {
 		scan()
 		out, _ := exec.Command("systemctl", "is-active", r.unitName(id)).Output()
 		if s := strings.TrimSpace(string(out)); s != "active" && s != "activating" && s != "deactivating" {
 			break
 		}
-		if time.Now().After(nextNote) && r.Notify != nil {
+		now := time.Now()
+		if now.Sub(lastCPU) >= cpuEvery {
+			lastCPU = now
+			if w, ok := r.unitCPU(id); ok {
+				prog.addCPU(now, w)
+			}
+		}
+		if !stopping && now.After(nextCheck) {
+			moving, what := prog.judge(now, every)
+			if moving {
+				slog.Info("job past its limit, still working: goes on", "id", id, "running", human(now.Sub(start)), "saw", what)
+				checked, nextCheck = what, now.Add(every)
+			} else {
+				slog.Info("job stalled: stopping it", "id", id, "running", human(now.Sub(start)), "saw", what)
+				stopping = true
+				r.mu.Lock()
+				r.stalled[id] = what
+				r.mu.Unlock()
+				if out, err := exec.Command("sudo", "-n", "systemctl", "stop", r.unitName(id)).CombinedOutput(); err != nil {
+					slog.Warn("couldn't stop a stalled job", "id", id, "err", err, "out", strings.TrimSpace(string(out)))
+					stopping, nextCheck = false, now.Add(every) // try again at the next check
+					r.mu.Lock()
+					delete(r.stalled, id)
+					r.mu.Unlock()
+				}
+			}
+		}
+		if now.After(nextNote) && r.Notify != nil {
 			nextNote = nextNote.Add(progressEvery)
-			r.Notify(person, channel, chat, fmt.Sprintf("Job #%d is still running (%s). Latest: %s. It stops on its own at %s; say \"stop job %d\" to end it now.",
-				id, human(time.Since(start)), lastAct, human(r.Cfg.JobTimeout), id), nil)
+			when := fmt.Sprintf("At %s it's checked for progress: it goes on while it's still working, up to %s.", human(limit), human(ceiling))
+			if checked != "" {
+				when = fmt.Sprintf("It was still working at its last check (%s), so it goes on; it's checked every %s and stops at %s at the latest.", checked, human(every), human(ceiling))
+			}
+			r.Notify(person, channel, chat, fmt.Sprintf("Job #%d is still running (%s). Latest: %s. %s Say \"stop job %d\" to end it now.",
+				id, human(now.Sub(start)), lastAct, when, id), nil)
 		}
 		time.Sleep(3 * time.Second)
 	}
@@ -424,13 +507,20 @@ func (r *Runner) watch(id int64, person, channel, chat, kit string, start time.T
 	r.mu.Lock()
 	cancelled := r.cancelled[id]
 	delete(r.cancelled, id)
+	stalled := r.stalled[id]
+	delete(r.stalled, id)
 	r.mu.Unlock()
 	status := "done"
 	switch {
 	case cancelled:
 		status, result = "cancelled", strings.TrimSpace("cancelled. "+result)
-	case !gotResult && time.Since(start) >= r.Cfg.JobTimeout-time.Minute:
-		status, result = "failed", fmt.Sprintf("timed out after %s.", r.Cfg.JobTimeout)
+	case stalled != "" && !gotResult:
+		// What it was doing goes in the result, for whoever picks the work up next.
+		status, result = "failed", fmt.Sprintf("stalled: stopped after %s with no real work %s. Its last steps:\n%s",
+			human(time.Since(start)), stalled, Tail(logPath, 5))
+	case !gotResult && time.Since(start) >= ceiling-time.Minute:
+		status, result = "failed", fmt.Sprintf("timed out at the %s ceiling while still working. Its last steps:\n%s",
+			human(ceiling), Tail(logPath, 5))
 	case !gotResult:
 		errTail, _ := os.ReadFile(r.Cfg.Path("jobs", fmt.Sprintf("%d.err", id)))
 		status, result = "failed", strings.TrimSpace("the session ended without a report. "+lastLines(string(errTail), 3))

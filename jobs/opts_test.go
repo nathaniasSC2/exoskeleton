@@ -3,6 +3,7 @@ package jobs
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nathaniasSC2/exoskeleton/config"
 	"github.com/nathaniasSC2/exoskeleton/tools"
@@ -21,6 +22,7 @@ func TestStartOptsRejects(t *testing.T) {
 		{Opts{Model: "--dangerously-skip-permissions"}, "do it", "bad model name"},
 		{Opts{Model: "a model"}, "do it", "bad model name"},
 		{Opts{}, "   ", "empty task"},
+		{Opts{Limit: -time.Minute}, "do it", "bad limit"},
 	} {
 		_, err := r.StartOpts("alex", "console", "c", c.task, "/tmp", c.o)
 		if err == nil || !strings.Contains(err.Error(), c.want) {

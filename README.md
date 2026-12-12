@@ -55,6 +55,11 @@ flowchart LR
 - **Background jobs** run as full Claude Code sessions in transient systemd
   units, so restarting exo doesn't kill them, and exo re-attaches on startup.
   Kits (`kits.json`) are specialist jobs that load only their own MCP server.
+  A job has no fixed time limit: from `JOB_TIMEOUT_M` (90) on, every
+  `JOB_CHECK_M` (20) minutes, it is checked for real work (different
+  commands, edits, CPU used by its own processes such as a render). It goes on
+  while it has some, up to `JOB_CEILING_M` (240); one that has only been
+  sleeping and tailing its own logs is stopped, with its last steps recorded.
 - **Routines and heartbeat.** The assistant can schedule its own recurring
   tasks, and an optional heartbeat reviews recent conversations, keeps an
   interests list and open loops, and messages only when something's worth it.
