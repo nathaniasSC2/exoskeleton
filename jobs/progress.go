@@ -33,7 +33,7 @@ type call struct {
 	at        time.Time
 	name, sig string
 	raw       string // the call as made, for the report
-	watching  bool // only waits for or looks at something; never work by itself
+	watching  bool   // only waits for or looks at something; never work by itself
 }
 
 type cpuSample struct {
