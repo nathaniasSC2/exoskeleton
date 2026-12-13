@@ -36,6 +36,30 @@ type Sender interface {
 	Healthy() bool
 }
 
+// Reactor is a sender that can react to a message (a tapback, an emoji):
+// reaction is one of "like", "love", "laugh", "emphasize".
+type Reactor interface {
+	React(ctx context.Context, chat, msgID, reaction string) error
+}
+
+type replyKey struct{}
+
+// WithReplyTo asks a sender to send in reply to message id (as SendText
+// returned it, or an Inbound's GUID/ReplyTo; the first of several), on
+// platforms that thread replies. Senders that can't simply send normally.
+func WithReplyTo(ctx context.Context, id string) context.Context {
+	if f := strings.Fields(id); len(f) > 0 {
+		return context.WithValue(ctx, replyKey{}, f[0])
+	}
+	return ctx
+}
+
+// ReplyToFrom is the message a send should reply to, or "".
+func ReplyToFrom(ctx context.Context) string {
+	s, _ := ctx.Value(replyKey{}).(string)
+	return s
+}
+
 // Reader is a sender that can show the person their message was read.
 type Reader interface {
 	MarkRead(ctx context.Context, chat string)
@@ -51,11 +75,11 @@ type DryRun struct {
 
 func (d *DryRun) Name() string  { return d.Inner.Name() }
 func (d *DryRun) Healthy() bool { return d.Inner.Healthy() }
-func (d *DryRun) SendText(_ context.Context, chat, text string) (string, error) {
+func (d *DryRun) SendText(ctx context.Context, chat, text string) (string, error) {
 	if d.Log != nil {
 		d.Log(d.Inner.Name(), chat, text)
 	}
-	slog.Info("dry-run send", "channel", d.Inner.Name(), "chat", chat, "chars", len(text))
+	slog.Info("dry-run send", "channel", d.Inner.Name(), "chat", chat, "chars", len(text), "reply_to", ReplyToFrom(ctx))
 	return fmt.Sprintf("dry-%d", d.n.Add(1)), nil
 }
 func (d *DryRun) SendFile(_ context.Context, chat, path string) (string, error) {

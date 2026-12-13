@@ -83,6 +83,10 @@ type Agent struct {
 	// notice's row in turns) and returns the text to send: a deployment can
 	// add a link, or note which messages belong to what.
 	Outgoing func(p *config.Person, ch string, turn int64, text string) string
+	// ReplyTarget picks the message a turn's texts and files are sent in reply
+	// to (a platform thread), after Outgoing. "" (or no hook): a reply goes in
+	// the thread the person wrote in, if they wrote in one, else as a plain message.
+	ReplyTarget func(p *config.Person, ch string, turn int64) string
 
 	chans  map[string]*Channel
 	mu     sync.Mutex
@@ -207,7 +211,7 @@ func (a *Agent) Handle(in channel.Inbound) {
 	}
 	imgs, _ := json.Marshal(in.Images)
 	ev := &store.Event{Channel: in.Channel, Chat: in.Chat, Sender: in.Sender, Person: p.ID,
-		GUID: in.GUID, Text: in.Text, Images: string(imgs), TS: in.TS.Unix()}
+		GUID: in.GUID, Text: in.Text, Images: string(imgs), TS: in.TS.Unix(), ReplyTo: in.ReplyTo}
 	var routed func()
 	if a.Route != nil && in.Channel != "console" {
 		if routed = a.Route(p, in); routed != nil {
@@ -454,6 +458,8 @@ func (a *Agent) runTurnOpts(ctx context.Context, p *config.Person, id int64, ch,
 		if t.Status == "" {
 			t.Status = "error"
 		}
+	} else if t.Reply == "" && len(files) == 0 && tc.Answer() != "" {
+		t.Reply = "(" + tc.Answer() + ")" // a reaction said it all: recorded, nothing more to send
 	} else if t.Reply == "" && len(files) == 0 {
 		t.Status, t.Error = "error", "empty reply"
 		res.Err, res.Kind = fmt.Errorf("empty reply"), engine.Other
@@ -463,6 +469,9 @@ func (a *Agent) runTurnOpts(ctx context.Context, p *config.Person, id int64, ch,
 	}
 	a.Store.FinishTurn(t)
 	out := turnOut{reply: t.Reply, files: files, req: req, opts: o}
+	if strings.TrimSpace(res.Text) == "" && tc.Answer() != "" {
+		out.reply = "" // the reaction was the answer
+	}
 	if res.Err != nil {
 		out.err = res
 	}
@@ -533,10 +542,13 @@ func (a *Agent) deliver(ctx context.Context, p *config.Person, ch, chat string, 
 	ok := true
 	dctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	if strings.TrimSpace(text) != "" && a.Outgoing != nil {
+		text = a.Outgoing(p, ch, turn, text)
+	}
+	if to := a.replyTarget(p, ch, turn); to != "" {
+		dctx = channel.WithReplyTo(dctx, to)
+	}
 	if strings.TrimSpace(text) != "" {
-		if a.Outgoing != nil {
-			text = a.Outgoing(p, ch, turn, text)
-		}
 		guid, err := s.SendText(dctx, chat, text)
 		if err != nil {
 			slog.Error("send", "channel", ch, "err", err)
@@ -565,6 +577,21 @@ func (a *Agent) deliver(ctx context.Context, p *config.Person, ch, chat string, 
 		a.Store.AddOutGUID(turn, guid)
 	}
 	return ok
+}
+
+// replyTarget is the message a turn's sends reply to: the deployment's pick,
+// else the thread the person's message was in.
+func (a *Agent) replyTarget(p *config.Person, ch string, turn int64) string {
+	if a.ReplyTarget != nil {
+		if to := a.ReplyTarget(p, ch, turn); to != "" {
+			return to
+		}
+	}
+	var to string
+	if turn > 0 {
+		a.Store.DB.QueryRow(`SELECT reply_to FROM events WHERE turn_id=? AND channel=? AND reply_to!='' ORDER BY id DESC LIMIT 1`, turn, ch).Scan(&to)
+	}
+	return to
 }
 
 // Notify sends something the assistant says unprompted (job reports, scheduled

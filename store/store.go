@@ -123,6 +123,7 @@ func Open(path string) (*Store, error) {
 	// Facts got dates on 2026-11-28: as_of (when it was true; a fact saved
 	// before then counts from when it was saved), expires (0 = never) and
 	// updated (last update_fact).
+	db.Exec(`ALTER TABLE events ADD COLUMN reply_to TEXT NOT NULL DEFAULT ''`) // the message it replied to (2026-12-13)
 	db.Exec(`ALTER TABLE facts ADD COLUMN as_of INTEGER NOT NULL DEFAULT 0`)
 	db.Exec(`ALTER TABLE facts ADD COLUMN expires INTEGER NOT NULL DEFAULT 0`)
 	db.Exec(`ALTER TABLE facts ADD COLUMN updated INTEGER NOT NULL DEFAULT 0`)
@@ -160,6 +161,7 @@ type Event struct {
 	GUID, Text, Images            string
 	TS                            int64
 	Status                        string // "" stores it as new (waiting for a turn)
+	ReplyTo                       string // the message it replied to (Inbound.ReplyTo)
 }
 
 // AddEvent stores an inbound message. A repeated GUID returns ok=false: some platforms
@@ -173,8 +175,8 @@ func (s *Store) AddEvent(e *Event) (ok bool, err error) {
 	if status == "" {
 		status = "new"
 	}
-	res, err := s.DB.Exec(`INSERT OR IGNORE INTO events(channel,chat,sender,person,guid,text,images,ts,status) VALUES(?,?,?,?,?,?,?,?,?)`,
-		e.Channel, e.Chat, e.Sender, e.Person, guid, e.Text, e.Images, e.TS, status)
+	res, err := s.DB.Exec(`INSERT OR IGNORE INTO events(channel,chat,sender,person,guid,text,images,ts,status,reply_to) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		e.Channel, e.Chat, e.Sender, e.Person, guid, e.Text, e.Images, e.TS, status, e.ReplyTo)
 	if err != nil {
 		return false, err
 	}

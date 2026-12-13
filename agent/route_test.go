@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -68,5 +69,42 @@ func TestOutgoing(t *testing.T) {
 	}
 	if tr, _ := a.Store.Turn(turns[0]); tr.Reply != "Job #4 done" {
 		t.Fatalf("stored %q: the conversation keeps what was said, not the link", tr.Reply)
+	}
+}
+
+type threadSender struct {
+	fakeSender
+	to []string
+}
+
+func (s *threadSender) SendText(ctx context.Context, chat, text string) (string, error) {
+	s.to = append(s.to, channel.ReplyToFrom(ctx))
+	return "out-" + text, nil
+}
+
+// A reply goes in the thread he wrote in, unless ReplyTarget picks one.
+func TestReplyThread(t *testing.T) {
+	a, p := testAgent(t)
+	snd := &threadSender{}
+	a.AddChannel(Channel{Name: "sms", Sender: snd,
+		Who:     func(in channel.Inbound) *config.Person { return a.Cfg.ByHandle("sms", in.Sender) },
+		ChatFor: func(p *config.Person) (string, error) { return p.Handles["sms"][0], nil }})
+	a.Handle(channel.Inbound{Channel: "sms", Chat: "c1", Sender: "+15550100", GUID: "g1", Text: "about that", ReplyTo: "root-9", TS: time.Now()})
+	a.Handle(channel.Inbound{Channel: "sms", Chat: "c1", Sender: "+15550100", GUID: "g2", Text: "hi", TS: time.Now()})
+	evs, _ := a.Store.PendingEvents(p.ID, time.Hour)
+	t1, t2 := a.Store.StartTurn(p.ID, "sms", "c1", "chat", "x"), a.Store.StartTurn(p.ID, "sms", "c1", "chat", "y")
+	a.Store.MarkEvents([]int64{evs[0].ID}, "done", t1)
+	a.Store.MarkEvents([]int64{evs[1].ID}, "done", t2)
+	a.deliver(context.Background(), p, "sms", "c1", t1, "threaded", nil)
+	a.deliver(context.Background(), p, "sms", "c1", t2, "plain", nil)
+	a.ReplyTarget = func(_ *config.Person, _ string, turn int64) string {
+		if turn == t2 {
+			return "job-root"
+		}
+		return ""
+	}
+	a.deliver(context.Background(), p, "sms", "c1", t2, "picked", nil)
+	if strings.Join(snd.to, ",") != "root-9,,job-root" {
+		t.Fatalf("reply targets = %q", snd.to)
 	}
 }

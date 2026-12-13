@@ -40,6 +40,23 @@ type Ctx struct {
 	stubs   int        // side effects stubbed in a replay (fake ids)
 	values  map[string]any
 	done    []func()
+	answer  string // a tool already answered the person (a reaction): what it did
+}
+
+// Answered says a tool already answered the person (a reaction to their
+// message, say), so a turn with no text of its own isn't a failure. what is
+// kept as the turn's reply in the record, never sent.
+func (c *Ctx) Answered(what string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.answer = what
+}
+
+// Answer is what a tool answered with (Answered), or "".
+func (c *Ctx) Answer() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.answer
 }
 
 // Value returns per-context state a tool keeps between calls (a browser tab,

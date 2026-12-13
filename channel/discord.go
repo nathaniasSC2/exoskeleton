@@ -103,6 +103,28 @@ func (d *Discord) onReact(s *discordgo.Session, r *discordgo.MessageReactionAdd)
 	}
 }
 
+// discordRef is the message a send replies to (WithReplyTo), or nil.
+func discordRef(ctx context.Context, chat string) *discordgo.MessageReference {
+	id := strings.TrimPrefix(ReplyToFrom(ctx), "dc:")
+	if id == "" || id == ReplyToFrom(ctx) {
+		return nil // not one of Discord's
+	}
+	f := false
+	return &discordgo.MessageReference{MessageID: id, ChannelID: chat, FailIfNotExists: &f}
+}
+
+var discordReactions = map[string]string{"like": "👍", "love": "❤️", "laugh": "😂", "emphasize": "‼️"}
+
+// React adds an emoji reaction to a message (Reactor).
+func (d *Discord) React(ctx context.Context, chat, msgID, reaction string) error {
+	e, ok := discordReactions[reaction]
+	f := strings.Fields(msgID)
+	if !ok || len(f) == 0 || !strings.HasPrefix(f[0], "dc:") {
+		return fmt.Errorf("can't react %q", reaction)
+	}
+	return d.s.MessageReactionAdd(chat, strings.TrimPrefix(f[0], "dc:"), e, discordgo.WithContext(ctx))
+}
+
 func (d *Discord) download(u, name string) (string, error) {
 	p, err := d.fetch(u, name)
 	if err != nil {
@@ -152,8 +174,15 @@ func (d *Discord) DM(userID string) (string, error) {
 
 func (d *Discord) SendText(ctx context.Context, chat, text string) (string, error) {
 	var last string
+	ref := discordRef(ctx, chat)
 	for _, part := range packDiscord(text, 1900) {
-		m, err := d.s.ChannelMessageSend(chat, part, discordgo.WithContext(ctx))
+		var m *discordgo.Message
+		var err error
+		if ref != nil {
+			m, err = d.s.ChannelMessageSendReply(chat, part, ref, discordgo.WithContext(ctx))
+		} else {
+			m, err = d.s.ChannelMessageSend(chat, part, discordgo.WithContext(ctx))
+		}
 		if err != nil {
 			return last, err
 		}
@@ -169,7 +198,8 @@ func (d *Discord) SendFile(ctx context.Context, chat, path string) (string, erro
 		return "", err
 	}
 	defer f.Close()
-	m, err := d.s.ChannelFileSend(chat, filepath.Base(path), f, discordgo.WithContext(ctx))
+	m, err := d.s.ChannelMessageSendComplex(chat, &discordgo.MessageSend{Files: []*discordgo.File{{Name: filepath.Base(path), Reader: f}},
+		Reference: discordRef(ctx, chat)}, discordgo.WithContext(ctx))
 	if err != nil {
 		return "", err
 	}
