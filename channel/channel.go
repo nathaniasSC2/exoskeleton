@@ -23,6 +23,7 @@ type Inbound struct {
 	Text     string
 	Images   []string // local file paths, already normalized to JPEG
 	ReactTo  string   // set for tapbacks/reactions: the message reacted to
+	ReplyTo  string   // set when it answers a specific message (a reply, a thread): that message's ID, as SendText returned it
 	Reaction int      // +1 / -1 for feedback reactions
 	TS       time.Time
 }

@@ -159,6 +159,7 @@ type Event struct {
 	Channel, Chat, Sender, Person string
 	GUID, Text, Images            string
 	TS                            int64
+	Status                        string // "" stores it as new (waiting for a turn)
 }
 
 // AddEvent stores an inbound message. A repeated GUID returns ok=false: some platforms
@@ -168,8 +169,12 @@ func (s *Store) AddEvent(e *Event) (ok bool, err error) {
 	if e.GUID != "" {
 		guid = e.GUID
 	}
-	res, err := s.DB.Exec(`INSERT OR IGNORE INTO events(channel,chat,sender,person,guid,text,images,ts) VALUES(?,?,?,?,?,?,?,?)`,
-		e.Channel, e.Chat, e.Sender, e.Person, guid, e.Text, e.Images, e.TS)
+	status := e.Status
+	if status == "" {
+		status = "new"
+	}
+	res, err := s.DB.Exec(`INSERT OR IGNORE INTO events(channel,chat,sender,person,guid,text,images,ts,status) VALUES(?,?,?,?,?,?,?,?,?)`,
+		e.Channel, e.Chat, e.Sender, e.Person, guid, e.Text, e.Images, e.TS, status)
 	if err != nil {
 		return false, err
 	}

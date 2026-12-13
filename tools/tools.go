@@ -728,7 +728,16 @@ func (r *Registry) startJob(_ context.Context, c *Ctx, a Args) Result {
 	if err != nil {
 		return Result{Text: err.Error(), IsError: true}
 	}
+	r.jobTurn(c, id)
 	return Result{Text: fmt.Sprintf("job #%d started in %s; its report goes to %s when it finishes (don't promise progress updates)", id, dir, c.Person.Name)}
+}
+
+// jobTurn notes the turn that started a job, so the reply saying so can be
+// told apart from other messages that mention it.
+func (r *Registry) jobTurn(c *Ctx, id int64) {
+	if r.Store != nil && c.TurnID > 0 && !c.Replay {
+		r.Store.DB.Exec(`UPDATE jobs SET turn_id=? WHERE id=?`, c.TurnID, id)
+	}
 }
 
 func (r *Registry) routine(_ context.Context, c *Ctx, a Args) Result {

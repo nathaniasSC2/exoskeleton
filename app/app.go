@@ -89,6 +89,9 @@ func New(cfg *config.Config) (*App, error) {
 	runner.Notify = a.NotifyFiles
 	runner.Register = a.Register
 	runner.Local = func() bool { return a.Mode() == "local" }
+	if exe, err := os.Executable(); err == nil {
+		runner.HookCmd = shellQuote(exe) + " job-hook" // messages sent to a job while it runs (jobs/steer.go)
+	}
 	var notes tools.NotesClient
 	if cfg.NotesMCP != "" {
 		notes = mcp.NewClient(cfg.NotesMCP)
@@ -340,3 +343,5 @@ func (ap *App) maintenance(ctx context.Context) (string, error) {
 	}
 	return strings.Join(problems, "\n"), nil
 }
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

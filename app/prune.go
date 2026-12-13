@@ -224,7 +224,7 @@ func gzipFile(path string) error {
 
 // ---- job files ----
 
-var jobFileRe = regexp.MustCompile(`^([0-9]+)\.(jsonl|err|prompt|brief|mcp\.json)(\.gz)?$`)
+var jobFileRe = regexp.MustCompile(`^([0-9]+)\.(jsonl|err|prompt|brief|mcp\.json|settings\.json|steer|steered|steer\.lock)(\.gz)?$`)
 
 type jobSet struct {
 	dir  string

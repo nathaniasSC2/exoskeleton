@@ -46,6 +46,10 @@ type Runner struct {
 	UnitArgs func(id int64, kit, dir string) []string
 	// MCP adjusts the MCP servers a job gets (add one, rename one). Optional.
 	MCP func(id int64, kit string, servers map[string]any)
+	// HookCmd is the command line that runs Hook (e.g. "/usr/local/bin/exo
+	// job-hook"), shell-quoted as needed. Set, jobs get Claude Code hooks
+	// that read messages sent to them while they run (Steer). Optional.
+	HookCmd string
 
 	kitsMu  sync.Mutex
 	kits    map[string]tools.Kit // kits.json
@@ -299,6 +303,9 @@ func (r *Runner) run(ctx context.Context, id int64, person, channel, chat, task,
 	if local {
 		files[base+".brief"] += "\n\n" + localJobBrief
 	}
+	if r.HookCmd != "" {
+		files[base+".settings.json"] = string(hookSettings(r.HookCmd, base))
+	}
 	for path, body := range files {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			fail("couldn't write the job's files: " + err.Error())
@@ -369,6 +376,9 @@ func (r *Runner) run(ctx context.Context, id int64, person, channel, chat, task,
 	args = append(args, model...)
 	args = append(args, "--dangerously-skip-permissions",
 		"--mcp-config", base+".mcp.json", "--append-system-prompt-file", base+".brief")
+	if r.HookCmd != "" {
+		args = append(args, "--settings", base+".settings.json") // messages sent while it runs (steer.go)
+	}
 	if out, err := exec.Command("sudo", args...).CombinedOutput(); err != nil {
 		fail(fmt.Sprintf("couldn't start the job: %v %s", err, strings.TrimSpace(string(out))))
 		return

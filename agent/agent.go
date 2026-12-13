@@ -72,6 +72,17 @@ type Agent struct {
 	// the input, so the heartbeat can settle the open loops and facts that
 	// work changed instead of drifting from it.
 	HeartbeatWorkLog func(since, now time.Time) []string
+	// Route can take a message away from the conversation before it's
+	// answered: given who sent it (in.ReplyTo says which message it answers,
+	// if any), it returns what to do with it instead, or nil to leave it to
+	// the chat. A taken message is stored as "routed" (so a repeat delivery
+	// is still ignored) and never becomes a turn. Route itself must only
+	// decide (a repeat delivery asks again); the func runs once.
+	Route func(p *config.Person, in channel.Inbound) func()
+	// Outgoing sees every text before it's sent (turn is the reply's or the
+	// notice's row in turns) and returns the text to send: a deployment can
+	// add a link, or note which messages belong to what.
+	Outgoing func(p *config.Person, ch string, turn int64, text string) string
 
 	chans  map[string]*Channel
 	mu     sync.Mutex
@@ -197,6 +208,12 @@ func (a *Agent) Handle(in channel.Inbound) {
 	imgs, _ := json.Marshal(in.Images)
 	ev := &store.Event{Channel: in.Channel, Chat: in.Chat, Sender: in.Sender, Person: p.ID,
 		GUID: in.GUID, Text: in.Text, Images: string(imgs), TS: in.TS.Unix()}
+	var routed func()
+	if a.Route != nil && in.Channel != "console" {
+		if routed = a.Route(p, in); routed != nil {
+			ev.Status = "routed"
+		}
+	}
 	ok, err := a.Store.AddEvent(ev)
 	if err != nil {
 		slog.Error("store event", "err", err)
@@ -207,6 +224,10 @@ func (a *Agent) Handle(in channel.Inbound) {
 	}
 	if r, ok := a.Senders[in.Channel].(channel.Reader); ok {
 		go r.MarkRead(context.Background(), in.Chat)
+	}
+	if routed != nil {
+		go routed()
+		return
 	}
 	if isStop(in.Text) && a.stopTurn(p.ID) {
 		a.Store.MarkEvents([]int64{ev.ID}, "done", 0) // answered by the stopped turn
@@ -513,6 +534,9 @@ func (a *Agent) deliver(ctx context.Context, p *config.Person, ch, chat string, 
 	dctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if strings.TrimSpace(text) != "" {
+		if a.Outgoing != nil {
+			text = a.Outgoing(p, ch, turn, text)
+		}
 		guid, err := s.SendText(dctx, chat, text)
 		if err != nil {
 			slog.Error("send", "channel", ch, "err", err)

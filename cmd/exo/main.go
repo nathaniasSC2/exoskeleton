@@ -4,6 +4,7 @@
 //	exo budget   measure the fixed token cost of each person's prompt and tools
 //	exo prune    apply the retention now (-n: dry run, -all: every path)
 //	exo temp     the temp-change ledger (list, add, check, undo, done)
+//	exo job-hook <base>  a job's Claude Code hook: messages sent to it while it runs
 package main
 
 import (
@@ -17,6 +18,7 @@ import (
 
 	"github.com/nathaniasSC2/exoskeleton/app"
 	"github.com/nathaniasSC2/exoskeleton/config"
+	"github.com/nathaniasSC2/exoskeleton/jobs"
 )
 
 func main() {
@@ -24,6 +26,12 @@ func main() {
 	cmd := "serve"
 	if len(os.Args) > 1 {
 		cmd = os.Args[1]
+	}
+	if cmd == "job-hook" && len(os.Args) > 2 { // runs inside a job: quick, no database
+		if err := jobs.Hook(os.Args[2], os.Stdin, os.Stdout); err != nil {
+			fatal(err)
+		}
+		return
 	}
 	cfg, err := config.Load()
 	if err != nil {

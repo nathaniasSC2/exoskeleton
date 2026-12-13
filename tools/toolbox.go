@@ -225,6 +225,7 @@ func (r *Registry) KitTools() []*Tool {
 				if err != nil {
 					return Result{Text: err.Error(), IsError: true}
 				}
+				r.jobTurn(c, id)
 				return Result{Text: fmt.Sprintf("started job #%d with the %s kit; the result (and any files) goes to %s when it's done", id, k.Name, c.Person.Name)}
 			}})
 	}

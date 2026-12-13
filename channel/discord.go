@@ -55,6 +55,9 @@ func (d *Discord) onCreate(_ *discordgo.Session, m *discordgo.MessageCreate) {
 	}
 	in := Inbound{Channel: "discord", Chat: m.ChannelID, Sender: m.Author.ID, GUID: "dc:" + m.ID,
 		Text: strings.TrimSpace(m.Content), TS: m.Timestamp}
+	if ref := m.MessageReference; ref != nil && ref.MessageID != "" && ref.Type == discordgo.MessageReferenceTypeDefault {
+		in.ReplyTo = "dc:" + ref.MessageID // a reply to one of our messages (a forward isn't one)
+	}
 	for _, a := range m.Attachments {
 		if IsAudio(a.ContentType, a.Filename) { // Discord voice messages are .ogg
 			p, err := d.fetch(a.URL, a.ID+filepath.Ext(a.Filename))
@@ -154,7 +157,8 @@ func (d *Discord) SendText(ctx context.Context, chat, text string) (string, erro
 		if err != nil {
 			return last, err
 		}
-		last = "dc:" + m.ID
+		// Every part's ID, so a reply or reaction to any of them finds the message.
+		last = strings.TrimSpace(last + " dc:" + m.ID)
 	}
 	return last, nil
 }
