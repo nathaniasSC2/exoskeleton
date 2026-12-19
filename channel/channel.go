@@ -42,6 +42,23 @@ type Reactor interface {
 	React(ctx context.Context, chat, msgID, reaction string) error
 }
 
+// OwnMessage is one of the assistant's own sent messages: its id (as
+// SendText returns it, e.g. "dc:123") and when it was sent. No content.
+type OwnMessage struct {
+	ID string
+	TS time.Time
+}
+
+// Deleter is a sender that can list and delete the assistant's own messages
+// in a chat. Other people's messages are never listed or deleted.
+type Deleter interface {
+	// OwnMessages lists the assistant's messages in chat sent after after and
+	// before before (zero = unbounded), newest first, at most limit of them.
+	OwnMessages(ctx context.Context, chat string, after, before time.Time, limit int) ([]OwnMessage, error)
+	// DeleteOwn deletes one message, refusing any the assistant didn't send.
+	DeleteOwn(ctx context.Context, chat, msgID string) error
+}
+
 type replyKey struct{}
 
 // WithReplyTo asks a sender to send in reply to message id (as SendText

@@ -231,3 +231,88 @@ func packDiscord(text string, max int) []string {
 	}
 	return out
 }
+
+// self is the bot's own user ID.
+func (d *Discord) self(ctx context.Context) (string, error) {
+	if u := d.s.State.User; u != nil && u.ID != "" {
+		return u.ID, nil
+	}
+	u, err := d.s.User("@me", discordgo.WithContext(ctx))
+	if err != nil {
+		return "", err
+	}
+	return u.ID, nil
+}
+
+// discordSnowflake turns a time into a snowflake for paging (Discord's epoch is 2015-01-01).
+func discordSnowflake(t time.Time) string {
+	ms := t.UnixMilli() - 1420070400000
+	if ms < 0 {
+		ms = 0
+	}
+	return fmt.Sprint(ms << 22)
+}
+
+// OwnMessages lists the bot's messages in chat, newest first (Deleter). It pages
+// back from before and stops at after, the limit, or 5000 messages scanned.
+func (d *Discord) OwnMessages(ctx context.Context, chat string, after, before time.Time, limit int) ([]OwnMessage, error) {
+	me, err := d.self(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	cursor := ""
+	if !before.IsZero() {
+		cursor = discordSnowflake(before)
+	}
+	var out []OwnMessage
+	for scanned := 0; scanned < 5000; {
+		page, err := d.s.ChannelMessages(chat, 100, cursor, "", "", discordgo.WithContext(ctx))
+		if err != nil {
+			return out, err
+		}
+		if len(page) == 0 {
+			return out, nil
+		}
+		scanned += len(page)
+		for _, m := range page { // newest first
+			if !after.IsZero() && !m.Timestamp.After(after) {
+				return out, nil
+			}
+			if !before.IsZero() && !m.Timestamp.Before(before) {
+				continue
+			}
+			if m.Author != nil && m.Author.ID == me {
+				out = append(out, OwnMessage{ID: "dc:" + m.ID, TS: m.Timestamp})
+				if len(out) >= limit {
+					return out, nil
+				}
+			}
+		}
+		cursor = page[len(page)-1].ID
+	}
+	return out, nil
+}
+
+// DeleteOwn deletes one of the bot's messages (Deleter); msgID may carry the
+// "dc:" prefix. It checks the author first and refuses anyone else's.
+func (d *Discord) DeleteOwn(ctx context.Context, chat, msgID string) error {
+	id := strings.TrimPrefix(strings.TrimSpace(msgID), "dc:")
+	if id == "" {
+		return fmt.Errorf("no message id")
+	}
+	me, err := d.self(ctx)
+	if err != nil {
+		return err
+	}
+	m, err := d.s.ChannelMessage(chat, id, discordgo.WithContext(ctx))
+	if err != nil {
+		return err
+	}
+	if m.Author == nil || m.Author.ID != me {
+		return fmt.Errorf("message %s isn't mine; only my own messages can be deleted", id)
+	}
+	return d.s.ChannelMessageDelete(chat, id, discordgo.WithContext(ctx))
+}
