@@ -215,3 +215,26 @@ func TestStrip(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// Compact gets the whole morning, uncut, and what it returns is what goes out, its picture first.
+func TestCompact(t *testing.T) {
+	clock := at(28, 3, 0)
+	l, _ := newLedger(t, &clock)
+	var text, whole string
+	var files []string
+	l.Send = func(_, tx string, fs []string) error { text, files = tx, fs; return nil }
+	l.Compact = func(s string, _ time.Time) (string, []string) { whole = s; return "short", []string{"card.png"} }
+	l.Route(Source{Name: "a", Class: "fyi"}, "first "+strings.Repeat("x", digestMax), nil, true)
+	l.Route(Source{Name: "b", Class: "fyi"}, "the last thing queued", nil, true)
+	clock = at(28, 7, 0)
+	l.Route(Source{Name: "check", Class: "morning"}, "All clear.", []string{"own.png"}, true)
+	if text != "short" || strings.Join(files, ",") != "card.png,own.png" {
+		t.Fatalf("sent %q %v", text, files)
+	}
+	if !strings.HasPrefix(whole, "All clear.") || !strings.Contains(whole, "the last thing queued") {
+		t.Fatalf("Compact got %d characters, not the whole morning", len(whole))
+	}
+	if len(l.Queued()) != 0 {
+		t.Fatal("the queue wasn't emptied")
+	}
+}

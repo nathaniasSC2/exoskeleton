@@ -79,7 +79,11 @@ type Ledger struct {
 	// DigestBy: if no morning entry has sent the digest by this time of day
 	// (after midnight, local), the flush sends it to the fyi target. 0: 7:30.
 	DigestBy time.Duration
-	Now      func() time.Time // tests
+	// Compact turns the morning message into what is sent: a few lines and a
+	// picture, say, with the whole text kept where he can open it. It gets
+	// everything queued, uncut. nil: the text goes as it is, up to digestMax.
+	Compact func(text string, now time.Time) (string, []string)
+	Now     func() time.Time // tests
 
 	mu sync.Mutex
 }
@@ -446,7 +450,7 @@ func (l *Ledger) compose(qs []queued) (string, []string, []queued) {
 	used := qs
 	for i, q := range qs {
 		item := fmt.Sprintf("\n\n%s, %s:\n%s", q.source, time.Unix(q.at, 0).In(l.loc()).Format("Mon 3:04 PM"), q.text)
-		if b.Len()+len(item) > digestMax && i > 0 {
+		if l.Compact == nil && b.Len()+len(item) > digestMax && i > 0 {
 			fmt.Fprintf(&b, "\n\n…and %d more on the dashboard's schedule page.", len(qs)-i)
 			break
 		}
@@ -465,6 +469,11 @@ func (l *Ledger) sendDigest(target, head string, headFiles []string, now time.Ti
 	files = append(append([]string(nil), headFiles...), files...)
 	if msg == "" && len(files) == 0 {
 		return false
+	}
+	if l.Compact != nil && msg != "" {
+		var pics []string
+		msg, pics = l.Compact(msg, now)
+		files = append(pics, files...)
 	}
 	if err := l.send(target, msg, files); err != nil {
 		slog.Warn("notice: digest", "err", err)

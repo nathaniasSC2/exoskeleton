@@ -83,6 +83,13 @@ type Agent struct {
 	// notice's row in turns) and returns the text to send: a deployment can
 	// add a link, or note which messages belong to what.
 	Outgoing func(p *config.Person, ch string, turn int64, text string) string
+	// Illustrate returns files to send along with a text that has none (a
+	// picture of what it describes). It sees replies, reminders, routines and
+	// notices alike, so a picture never depends on the model attaching it.
+	Illustrate func(p *config.Person, text string) []string
+	// CheckIn has the last word on a heartbeat's text: given its KIND line, it
+	// returns the text to send and the files that go with it.
+	CheckIn func(p *config.Person, msg, kind string) (string, []string)
 	// ReplyTarget picks the message a turn's texts and files are sent in reply
 	// to (a platform thread), after Outgoing. "" (or no hook): a reply goes in
 	// the thread the person wrote in, if they wrote in one, else as a plain message.
@@ -540,6 +547,11 @@ func (a *Agent) deliver(ctx context.Context, p *config.Person, ch, chat string, 
 		return false
 	}
 	ok := true
+	if len(files) == 0 && strings.TrimSpace(text) != "" && a.Illustrate != nil {
+		if files = a.Illustrate(p, text); len(files) > 0 {
+			a.Store.DB.Exec(`UPDATE turns SET attachments=? WHERE id=?`, strings.Join(files, "\n"), turn)
+		}
+	}
 	dctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if strings.TrimSpace(text) != "" && a.Outgoing != nil {

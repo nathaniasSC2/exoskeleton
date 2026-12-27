@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nathaniasSC2/exoskeleton/config"
 	"github.com/nathaniasSC2/exoskeleton/engine"
 	"github.com/nathaniasSC2/exoskeleton/sched"
 	"github.com/nathaniasSC2/exoskeleton/store"
@@ -267,7 +268,7 @@ func (a *Agent) Heartbeat(ctx context.Context) (string, error) {
 	if out.err != nil && out.err.Err != nil {
 		return "", out.err.Err
 	}
-	msg, _, log := parseHeartbeat(out.reply)
+	msg, kind, log := parseHeartbeat(out.reply)
 	a.Store.Set("heartbeat:at", fmt.Sprint(now.Unix()))
 	a.Store.Set("heartbeat:done", fmt.Sprint(time.Now().Unix())) // see loopsSeen
 	a.Store.Set("heartbeat:log", log)
@@ -276,9 +277,20 @@ func (a *Agent) Heartbeat(ctx context.Context) (string, error) {
 		a.Store.Set("heartbeat:msg", "")
 		return "silent (" + why + ")\n" + log, nil
 	}
-	a.Store.Set("heartbeat:msg", strings.TrimSpace(msg))
-	a.NotifyFiles(p.ID, ch, chat, msg, out.files)
+	msg = a.sendCheckIn(p, ch, chat, msg, kind, out.files)
 	return "messaged (" + why + "): " + msg + "\n" + log, nil
+}
+
+// sendCheckIn sends a heartbeat's text the way CheckIn wants it and returns what went out.
+func (a *Agent) sendCheckIn(p *config.Person, ch, chat, msg, kind string, files []string) string {
+	if a.CheckIn != nil {
+		var extra []string
+		msg, extra = a.CheckIn(p, msg, kind)
+		files = append(files, extra...)
+	}
+	a.Store.Set("heartbeat:msg", strings.TrimSpace(msg))
+	a.NotifyFiles(p.ID, ch, chat, msg, files)
+	return msg
 }
 
 // recentHeartbeatTexts lists what the heartbeat itself texted between from and
