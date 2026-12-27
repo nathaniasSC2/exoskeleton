@@ -183,7 +183,13 @@ func (a *Agent) Task(ctx context.Context, person, ch, kind, input string, o Turn
 		return "", nil
 	}
 	if !o.Test {
-		a.NotifyFiles(p.ID, ch, chat, reply, out.files)
+		text, files := reply, out.files
+		if o.Shape != nil {
+			var pics []string
+			text, pics = o.Shape(reply)
+			files = append(pics, files...)
+		}
+		a.NotifyFiles(p.ID, ch, chat, text, files)
 	}
 	return reply, nil
 }

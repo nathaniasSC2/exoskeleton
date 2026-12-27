@@ -335,6 +335,10 @@ type TurnOpts struct {
 	Shadow       string          // shadow variants for this turn, e.g. "fast" ("" = EXO_SHADOW's)
 	OnText       func(string)    // the reply's text as it's written, where the engine can stream it (see engine.Request)
 	Test         bool            // Task only: a dry run, side effects stubbed and nothing delivered
+
+	// Shape is Task only: it turns the reply into what is sent (a few lines and
+	// a picture, say). The turn keeps the whole reply. nil sends it as it is.
+	Shape func(reply string) (string, []string)
 }
 
 // ErrHeld is Answer's error while Claude is down and the admin hasn't picked a fallback.
