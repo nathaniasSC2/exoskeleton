@@ -368,7 +368,7 @@ func (r *Runner) run(ctx context.Context, id int64, person, channel, chat, task,
 		"-p", fmt.Sprintf("RuntimeMaxSec=%d", int(ceiling.Seconds())),
 		"-p", "MemoryMax=8G",
 		"--setenv=HOME="+home,
-		"--setenv=PATH="+home+"/.local/bin:/usr/local/bin:/usr/bin:/bin",
+		"--setenv=PATH="+home+"/bin:"+home+"/.local/bin:/usr/local/bin:/usr/bin:/bin",
 		"--setenv=XDG_RUNTIME_DIR=/run/user/"+u.Uid,
 		"--setenv=DISABLE_AUTOUPDATER=1",
 		"--setenv=MCP_TOOL_TIMEOUT=3600000", // kit tools (renders) can be slow
