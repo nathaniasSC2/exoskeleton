@@ -87,12 +87,12 @@ func TestHeartbeatWake(t *testing.T) {
 		t.Errorf("hook: %q", got)
 	}
 
-	// Work logged outside it wakes it and goes in its input; none, neither.
+	// Work logged outside it goes in its input but doesn't wake it.
 	a.HeartbeatWake = nil
 	work := []string{"(Claude Code) Fixed the upload queue; all 19 pending uploads pass"}
 	a.HeartbeatWorkLog = func(since, now time.Time) []string { return work }
-	if got := a.heartbeatWake(p, at(19, 0), at(20, 0)); got != "new work logged outside you (1 entry)" {
-		t.Errorf("work log: %q", got)
+	if got := a.heartbeatWake(p, at(19, 0), at(20, 0)); got != "" {
+		t.Errorf("the work log woke it: %q", got)
 	}
 	if d := a.heartbeatDigest(p, at(19, 0), at(20, 0), "x"); !strings.Contains(d, "Work logged since then outside you") || !strings.Contains(d, "Fixed the upload queue") {
 		t.Errorf("work log not in the digest:\n%s", d)

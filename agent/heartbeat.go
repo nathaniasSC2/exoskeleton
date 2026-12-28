@@ -59,14 +59,9 @@ func (a *Agent) heartbeatWake(p *config.Person, last, now time.Time) string {
 	if r := loopDue(a.Store.Get("loops:"+p.ID), loopsSeen(a.Store, last), now, loc); r != "" {
 		return r
 	}
-	if a.HeartbeatWorkLog != nil {
-		if lines := a.HeartbeatWorkLog(last, now); len(lines) > 0 {
-			if len(lines) == 1 {
-				return "new work logged outside you (1 entry)"
-			}
-			return fmt.Sprintf("new work logged outside you (%d entries)", len(lines))
-		}
-	}
+	// Work logged outside it doesn't wake it: it goes in the input of the next
+	// tick that runs anyway. As a wake it ran 12 of 49 heartbeats in the week to
+	// 2026-12-27, nearly all silent ("all his own work"), at ~16k tokens each.
 	if a.HeartbeatWake != nil {
 		if r := a.HeartbeatWake(last, now); r != "" {
 			return r

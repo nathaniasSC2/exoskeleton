@@ -68,8 +68,8 @@ type Agent struct {
 	HeartbeatNotes func(now time.Time) []string
 	// HeartbeatWorkLog lists work recorded since the last heartbeat that ran
 	// by people and sessions working outside the assistant (a shared work log
-	// they keep), one line per entry. New entries wake an idle tick and go in
-	// the input, so the heartbeat can settle the open loops and facts that
+	// they keep), one line per entry. New entries go in the next heartbeat's
+	// input (they don't wake an idle tick on their own), so the heartbeat can settle the open loops and facts that
 	// work changed instead of drifting from it.
 	HeartbeatWorkLog func(since, now time.Time) []string
 	// Route can take a message away from the conversation before it's
